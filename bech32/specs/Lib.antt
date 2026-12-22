@@ -1,0 +1,270 @@
+-- Copyright 2026 The bech32-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Bech32 and Bech32m, as BIP 173 and BIP 350 define them and as the Rust crate `bech32` reads and writes them.
+--
+-- A text is the list of its bytes. A string is a human-readable part (the HRP), the separator `1`, and a input part
+-- of characters from a 32-character alphabet, each a symbol of 5 bits, the last six of which are a checksum.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_xor, cond, eqb, false, leb, length, ltb, not, take, true,
+    ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.bech32.types use Error, Variant
+from native.List use get_or, replicate
+
+pub mod Lemmas
+pub mod RoundTrip
+
+-- ---- Characters
+
+-- The alphabet of BIP 173, in the order of the symbols.
+abbrev pub charset : List ℕ
+charset =
+    [ 113, 112, 122, 114, 121, 57, 120, 56, 103, 102, 50, 116, 118, 100, 119, 48, 115, 51, 106, 110, 53, 52, 107,
+      104, 99, 101, 54, 109, 117, 97, 55, 108 ]
+
+-- The symbol of each ASCII character, in either case, and 255 for none.
+abbrev pub table : List ℕ
+table =
+    [ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+      255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+      255, 255, 255, 255, 15, 255, 10, 17, 21, 20, 26, 30, 7, 5, 255, 255, 255, 255, 255, 255, 255, 29, 255, 24,
+      13, 25, 9, 8, 23, 255, 18, 22, 31, 27, 19, 255, 1, 0, 3, 16, 11, 28, 12, 14, 6, 4, 2, 255, 255, 255, 255,
+      255, 255, 29, 255, 24, 13, 25, 9, 8, 23, 255, 18, 22, 31, 27, 19, 255, 1, 0, 3, 16, 11, 28, 12, 14, 6, 4, 2,
+      255, 255, 255, 255, 255 ]
+
+abbrev pub value : ℕ → ℕ
+value c = cond (ltb c 128) (get_or table c 255) 255
+
+abbrev pub is_upper : ℕ → Bool
+is_upper c = leb 65 c && leb c 90
+
+abbrev pub is_lower : ℕ → Bool
+is_lower c = leb 97 c && leb c 122
+
+abbrev pub to_lower : ℕ → ℕ
+to_lower c = cond (is_upper c) (c + 32) c
+
+abbrev pub to_upper : ℕ → ℕ
+to_upper c = cond (is_lower c) (c - 32) c
+
+-- A character in the case that is written.
+abbrev pub cased : Bool → ℕ → ℕ
+cased upper c = cond upper (to_upper c) (to_lower c)
+
+-- The character of a symbol.
+abbrev pub char : Bool → ℕ → ℕ
+char upper v = cased upper (get_or charset v 0)
+
+-- The list of `f 0`, …, `f (n - 1)`.
+abbrev pub gen : (ℕ → ℕ) → ℕ → List ℕ
+gen _ zero = []
+gen f (suc n) = gen f n ++ [ f n ]
+
+abbrev pub at : List ℕ → ℕ → ℕ
+at l i = get_or l i 0
+
+-- ---- The checksum
+
+-- One step of the polymod of BIP 173: the residue times x, plus the symbol `v`, modulo the generator.
+abbrev pub gen_if : ℕ → ℕ → ℕ → ℕ → ℕ
+gen_if top i g c = cond (eqb (top / 2 ^ i % 2) 1) (bit_xor c g) c
+
+abbrev pub step : ℕ → ℕ → ℕ
+step r v =
+    let top = r / 33554432 in
+    gen_if top 4 705979059
+      (gen_if top 3 1027748829
+        (gen_if top 2 513874426 (gen_if top 1 642813549 (gen_if top 0 996825010 (bit_xor (r % 33554432 * 32) v)))))
+
+-- The residue after the symbols `f i`, …, `f (i + n - 1)`.
+abbrev pub pm : (f : ℕ → ℕ) (r i n : ℕ) → ℕ
+pm _ r _ zero = r
+pm f r i (suc n) = pm f (step r (f i)) (suc i) n
+
+abbrev pub high_of : List ℕ → ℕ → ℕ
+high_of h k = to_lower (at h k) / 32
+
+abbrev pub low_of : List ℕ → ℕ → ℕ
+low_of h k = to_lower (at h k) % 32
+
+abbrev pub zero_of : ℕ → ℕ
+zero_of _ = 0
+
+-- The residue of the HRP, expanded as BIP 173 says: the high bits of each character, 0, and the low bits. The case
+-- of the HRP doesn't count.
+abbrev pub hrp_res : List ℕ → ℕ
+hrp_res h = pm (low_of h) (step (pm (high_of h) 1 0 (length h)) 0) 0 (length h)
+
+-- What the residue of a valid string is.
+abbrev pub target : Variant → ℕ
+target Variant.Bech32 = 1
+target Variant.Bech32m = 734539939
+
+-- The six characters of a checksum `c`.
+abbrev pub check_char : Bool → ℕ → ℕ → ℕ
+check_char upper c i = char upper (c / 2 ^ (5 * (5 - i)) % 32)
+
+abbrev pub checksum : Bool → Variant → List ℕ → List ℕ → List ℕ
+checksum upper variant h vs =
+    gen (check_char upper (bit_xor (pm zero_of (pm (at vs) (hrp_res h) 0 (length vs)) 0 6) (target variant))) 6
+
+-- ---- Bytes and symbols
+
+-- The symbol `k` of `bytes`: bits `5 k` to `5 k + 4`, with zeros past the end.
+abbrev pub fe_at : List ℕ → ℕ → ℕ
+fe_at l k = (at l (5 * k / 8) * 256 + at l (5 * k / 8 + 1)) / 2 ^ (11 - 5 * k % 8) % 32
+
+abbrev pub nfes : ℕ → ℕ
+nfes n = (8 * n + 4) / 5
+
+abbrev pub fes : List ℕ → List ℕ
+fes l = gen (fe_at l) (nfes (length l))
+
+-- The symbol of the character `j` of the `m` from `from` on in `s`, and 0 past them.
+abbrev pub sv : List ℕ → ℕ → ℕ → ℕ → ℕ
+sv s from m j = cond (ltb j m) (value (get_or s (from + j) 0)) 0
+
+-- The byte `k` of those symbols: bits `8 k` to `8 k + 7`. Bits past the last whole byte are dropped.
+abbrev pub byte_at : List ℕ → ℕ → ℕ → ℕ → ℕ
+byte_at s from m k =
+    (sv s from m (8 * k / 5) * 1024 + sv s from m (8 * k / 5 + 1) * 32 + sv s from m (8 * k / 5 + 2))
+      / 2 ^ (7 - 8 * k % 5) % 256
+
+abbrev pub bytes_of : List ℕ → ℕ → ℕ → List ℕ
+bytes_of s from m = gen (byte_at s from m) (5 * m / 8)
+
+-- ---- The human-readable part
+
+-- The first problem among `k` characters from `i` on, if there is one.
+abbrev pub scan : (s : List ℕ) (i k : ℕ) (lo up : Bool) → Option Error
+scan _ _ zero _ _ = None
+scan s i (suc k) lo up =
+    let b = get_or s i 0 in
+    cond (leb 128 b) (Some (Error.HrpNonAscii b))
+      (cond (ltb b 33 || ltb 126 b) (Some (Error.HrpInvalidByte b))
+        (cond (is_lower b) (cond up (Some Error.HrpMixedCase) (scan s (suc i) k true up))
+          (cond (is_upper b) (cond lo (Some Error.HrpMixedCase) (scan s (suc i) k lo true))
+            (scan s (suc i) k lo up))))
+
+-- The HRP of the first `n` characters of `s`, or why they aren't one.
+abbrev pub parse_at : List ℕ → ℕ → Result (List ℕ) Error
+parse_at s n =
+    cond (eqb n 0) (Err Error.HrpEmpty)
+      (cond (ltb 83 n) (Err (Error.HrpTooLong n))
+        (elim (scan s 0 n false false) [ | Some e ↦ Err e | None ↦ Ok (take n s) ]))
+
+-- ---- Reading a string
+
+abbrev pub is_none : Option ℕ → Bool
+is_none None = true
+is_none (Some _) = false
+
+-- The characters from the end: the last `1` is the separator, every character after it has to be in the alphabet,
+-- and the string can't mix the cases.
+abbrev pub chk : (s : List ℕ) (n : ℕ) (sep : Option ℕ) (up lo : Bool) → Result ℕ Error
+chk _ zero sep up lo =
+    cond (up && lo) (Err Error.MixedCase) (elim sep [ | Some p ↦ Ok p | None ↦ Err Error.MissingSeparator ])
+chk s (suc n) sep up lo =
+    let c = get_or s n 0 in
+    let sep2 = cond (eqb c 49 && is_none sep) (Some n) sep in
+    cond (is_none sep2 && eqb (value c) 255) (Err (Error.InvalidChar c))
+      (chk s n sep2 (up || is_upper c) (lo || (not (is_upper c) && is_lower c)))
+
+-- The residue of the HRP `h` and the `m` characters after the separator at `p`.
+abbrev pub residue : List ℕ → List ℕ → ℕ → ℕ → ℕ
+residue s h p m = pm (sv s (p + 1) m) (hrp_res h) 0 m
+
+-- What `decode` gives: the HRP and the bytes, or the error.
+abbrev pub decode : List ℕ → Result (List ℕ × List ℕ) Error
+decode s =
+    elim (chk s (length s) None false false) [
+      | Err e ↦ Err e
+      | Ok p ↦ elim (parse_at s p) [
+          | Err e ↦ Err e
+          | Ok h ↦
+              cond (ltb 1023 (length s)) (Err (Error.CodeLength (length s)))
+                (cond (ltb (length s - p - 1) 6) (Err Error.ChecksumLength)
+                  (cond (eqb (residue s h p (length s - p - 1)) 734539939 || eqb (residue s h p (length s - p - 1)) 1)
+                    (Ok (h, bytes_of s (p + 1) (length s - p - 1 - 6)))
+                    (Err (Error.InvalidResidue (residue s h p (length s - p - 1))))))
+        ]
+    ]
+
+-- ---- Writing a string
+
+abbrev pub hrp_char : Bool → List ℕ → ℕ → ℕ
+hrp_char upper h i = cased upper (at h i)
+
+abbrev pub data_char : Bool → List ℕ → ℕ → ℕ
+data_char upper vs j = char upper (at vs j)
+
+-- The string of the HRP `h` and the symbols `vs`, with the checksum of `variant`.
+abbrev pub write : Bool → Variant → List ℕ → List ℕ → List ℕ
+write upper variant h vs =
+    gen (hrp_char upper h) (length h) ++ [ 49 ] ++ gen (data_char upper vs) (length vs) ++ checksum upper variant h vs
+
+abbrev pub encoded_length : List ℕ → ℕ → ℕ
+encoded_length h n = length h + 1 + nfes n + 6
+
+-- What `encode_lower` (`upper` false) and `encode_upper` give.
+abbrev pub encode : Bool → Variant → List ℕ → List ℕ → Result (List ℕ) Error
+encode upper variant h input =
+    cond (ltb 1023 (encoded_length h (length input))) (Err (Error.TooLong (encoded_length h (length input))))
+      (Ok (write upper variant h (fes input)))
+
+-- ---- Segwit addresses, BIP 173 and BIP 350
+
+-- Version 0 has the checksum of Bech32, and the later versions that of Bech32m.
+abbrev pub variant_of : ℕ → Variant
+variant_of v = cond (eqb v 0) Variant.Bech32 Variant.Bech32m
+
+-- A witness program has 2 to 40 bytes, and one of version 0 has 20 or 32.
+abbrev pub program_error : ℕ → ℕ → Option Error
+program_error v n =
+    cond (ltb n 2) (Some Error.WitnessTooShort)
+      (cond (ltb 40 n) (Some Error.WitnessTooLong)
+        (cond (eqb v 0 && not (eqb n 20) && not (eqb n 32)) (Some Error.InvalidSegwitV0) None))
+
+-- What `segwit::encode` gives.
+abbrev pub segwit_encode : List ℕ → ℕ → List ℕ → Result (List ℕ) Error
+segwit_encode h v program =
+    cond (ltb 16 v) (Err (Error.InvalidWitnessVersion v))
+      (elim (program_error v (length program)) [
+        | Some e ↦ Err e
+        | None ↦
+            cond (ltb 90 (encoded_length h (length program) + 1))
+              (Err (Error.SegwitTooLong (encoded_length h (length program) + 1)))
+              (Ok (write false (variant_of v) h (v ∷ fes program)))
+      ])
+
+-- The program of `k` symbols after the version, at `p + 2`: its padding has at most 4 bits, which are 0.
+abbrev pub program_of : List ℕ → ℕ → ℕ → ℕ → Result (List ℕ) Error
+program_of s p v k =
+    cond (ltb 0 k && ltb 4 (k * 5 % 8)) (Err Error.PaddingTooMuch)
+      (cond (ltb 0 k && not (eqb (value (get_or s (p + 1 + k) 0) % 2 ^ (k * 5 % 8)) 0)) (Err Error.PaddingNonZero)
+        (elim (program_error v (k * 5 / 8)) [ | Some e ↦ Err e | None ↦ Ok (bytes_of s (p + 2) k) ]))
+
+-- What `segwit::decode` gives: the HRP, the version and the program, or the error.
+abbrev pub segwit_decode : List ℕ → Result (List ℕ × ℕ × List ℕ) Error
+segwit_decode s =
+    cond (ltb 90 (length s)) (Err (Error.SegwitTooLong (length s)))
+      (elim (chk s (length s) None false false) [
+        | Err e ↦ Err e
+        | Ok p ↦ elim (parse_at s p) [
+            | Err e ↦ Err e
+            | Ok h ↦
+                cond (eqb (length s - p - 1) 0) (Err Error.NoData)
+                  (cond (ltb 16 (value (get_or s (p + 1) 0)))
+                    (Err (Error.InvalidWitnessVersion (value (get_or s (p + 1) 0))))
+                    (cond (ltb (length s - p - 1) 6) (Err Error.ChecksumLength)
+                      (cond (eqb (residue s h p (length s - p - 1)) (target (variant_of (value (get_or s (p + 1) 0)))))
+                        (cond (eqb (length s - p - 1 - 6) 0) (Err Error.NoData)
+                          (elim (program_of s p (value (get_or s (p + 1) 0)) (length s - p - 1 - 6 - 1)) [
+                            | Err e ↦ Err e
+                            | Ok bytes ↦ Ok (h, value (get_or s (p + 1) 0), bytes)
+                          ]))
+                        (Err (Error.InvalidResidue (residue s h p (length s - p - 1)))))))
+          ]
+      ])

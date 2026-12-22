@@ -1,0 +1,68 @@
+// Copyright 2026 The bech32-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Reads and writes Bech32 strings and segwit addresses, and proves something about a function that does.
+
+#![targets("x86_64-linux")]
+
+use bech32::{segwit, Error, Hrp, Variant};
+
+ghost { from Rattle.bech32.specs use segwit_decode, segwit_encode };
+
+/// The address `address` with its human-readable part replaced by `hrp`, as when a test network address is shown
+/// for the main network. The contract says that the result is the address of exactly the witness version and
+/// program that `address` holds, and that it fails just when reading `address` does, with the same error.
+pub fn retarget(hrp: &Hrp, address: &str) -> Result<String, Error>
+    ensures {
+        elim (segwit_decode address.now) [
+          | Ok x ↦ result ≡ segwit_encode (take hrp.now.size hrp.now.buf) x.1 x.2
+          | Err error ↦ result ≡ Err error
+        ]
+    }
+{
+    match segwit::decode(address) {
+        Ok(x) => segwit::encode(hrp, x.1, &x.2),
+        Err(error) => Err(error),
+    }
+}
+
+#[unconfined]
+fn main() {
+    let bc = match Hrp::parse("bc") {
+        Ok(hrp) => hrp,
+        Err(_) => return,
+    };
+    let text = match bech32::encode(&bc, b"hello", Variant::Bech32m) {
+        Ok(text) => text,
+        Err(_) => return,
+    };
+    println!("{}", text);
+    match bech32::decode(&text) {
+        Ok(x) => assert!(x.1 == b"hello".to_vec()),
+        Err(_) => assert!(false),
+    }
+    let upper = "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4";
+    match segwit::decode(upper) {
+        Ok(x) => {
+            assert!(x.1 == 0);
+            assert!(x.2.len() == 20);
+            println!("version {}, {} bytes", x.1, x.2.len());
+        }
+        Err(_) => assert!(false),
+    }
+    assert!(bech32::decode("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5").is_err());
+    match segwit::decode("bc1qw508d6qejxtdg4y5r3zarvaRy0c5xw7kv8f3t4") {
+        Ok(_) => assert!(false),
+        Err(error) => assert!(error == Error::MixedCase),
+    }
+    for address in [
+        "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7",
+        "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k8",
+        "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c",
+    ] {
+        match retarget(&bc, address) {
+            Ok(text) => println!("{}", text),
+            Err(error) => println!("{}: {}", address, error),
+        }
+    }
+}

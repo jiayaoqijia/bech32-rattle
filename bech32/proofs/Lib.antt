@@ -1,0 +1,269 @@
+-- Copyright 2026 The bech32-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Examples
+pub mod Steps
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from native.List use elements, get_or
+from RattleGenerated.Prelude use List, ℕ
+from Rattle.bech32.crate.needs use
+    feed_symbols-symbols-preserved-goal, feed_text-text-preserved-goal, hrp_res-high-preserved-goal,
+    hrp_res-low-preserved-goal
+from Rattle.bech32.crate.proofs.Steps use
+    below-push, below-utf8, cased-below, char-below, gen-next, hrp-below, pow-small, pre-gen-next
+from Rattle.bech32.crate.needs use
+    write-check-init-goal, write-check-preserved-goal, write-from_utf8_unchecked-requires-goal,
+    write-hrp-preserved-goal, write-returns-goal, write-symbols-init-goal, write-symbols-preserved-goal
+from Rattle.bech32.specs use cased, char, check_char, data_char, gen, hrp_char, hrp_res, target, zero_of
+from RattleGenerated.Prelude use bit_xor, take, ◌^◌, ◌*◌, ◌-◌, ◌++◌, [], ◌∷◌, inl, inr
+from std.List use append-nil
+from Rattle.bech32.crate.proofs.Steps use fes-small, nfes-split, pow-fits, pre-small, q-eq, r-eq
+from Rattle.bech32.crate.needs use
+    encode_cased-write-requires-goal, push_fes-fes-init-goal, push_fes-fes-preserved-goal, segwit-encode-write-requires-goal
+from Rattle.bech32.specs use fe_at, fes
+from std.Path use subst
+from Rattle.bech32.crate.proofs.Steps use got, parse-err, parse-ok, pm-next, scan-at, scan-end, take-same, when-t
+from Rattle.bech32.crate.needs use
+    parse_prefix-returns-goal, parse_prefix-returns-then-b-ge128-goal, parse_prefix-returns-then-b-gt126-goal,
+    parse_prefix-returns-then-has_lower-goal, parse_prefix-returns-then-has_upper-goal
+from Rattle.bech32.specs use at, high_of, low_of, pm, scan, sv, to_lower, value
+from RattleGenerated.Prelude use None, Ok, false
+from RattleGenerated.Prelude use length, ltb, true, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, with_elements, elements)
+
+pub hrp_res-high-preserved {𝓁} : hrp_res-high-preserved-goal {𝓁}
+hrp_res-high-preserved known =
+    let h = known.as_bytes-h.result.now in
+    let lt : known.high.i < length h = omega (known.high-test.is, known.len.ensures.value) in
+    ( omega (lt, known.i.is)
+    , pm-next (high_of h) known.high.r known.high.i (length h) (known.to_lower.result / 32) known.step-r.result
+        known.i.result _ lt
+        (ap (λ c. c / 32) (known.to_lower.ensures.value ∙ ap to_lower (got known.element-h.is lt)))
+        known.step-r.ensures.value known.i.is known.high.invariant.1
+    )
+
+pub hrp_res-low-preserved {𝓁} : hrp_res-low-preserved-goal {𝓁}
+hrp_res-low-preserved known =
+    let h = known.as_bytes-h.result.now in
+    let lt : known.low.k < length h = omega (known.low-test.is, known.len-2.ensures.value) in
+    ( omega (lt, known.k.is)
+    , known.low.invariant.1
+    , pm-next (low_of h) known.low.r known.low.k (length h) (known.to_lower-2.result % 32) known.step-r-3.result
+        known.k.result _ lt
+        (ap (λ c. c % 32) (known.to_lower-2.ensures.value ∙ ap to_lower (got known.element-h.is lt)))
+        known.step-r-3.ensures.value known.k.is known.low.invariant.2
+    )
+
+pub sv-in : (s : List ℕ) (from m j : ℕ) → j < m → sv s from m j ≡ value (get_or s (from + j) 0)
+sv-in s from m j lt = when-t (ltb j m) _ _ (grind)
+
+pub feed_text-text-preserved {𝓁} : feed_text-text-preserved-goal {𝓁}
+feed_text-text-preserved known =
+    let s = known.args.s.now in
+    let lt : known.text.j < known.args.m = known.text-test.is in
+    let inside : known.args.from + known.text.j < length s = omega (lt, known.requires) in
+    ( omega (lt, known.j.is)
+    , pm-next (sv s known.args.from known.args.m) known.text.r known.text.j known.args.m known.value.result
+        known.step-r.result known.j.result _ lt
+        (known.value.ensures.value.0 ∙ ap value (got known.element-s.is inside)
+          ∙ sym (sv-in s known.args.from known.args.m known.text.j lt))
+        known.step-r.ensures.value known.j.is known.text.invariant.1
+    )
+
+pub feed_symbols-symbols-preserved {𝓁} : feed_symbols-symbols-preserved-goal {𝓁}
+feed_symbols-symbols-preserved known =
+    let vs = known.args.vs.now in
+    let lt : known.symbols.j < length vs = omega (known.symbols-test.is, known.len.ensures.value) in
+    ( omega (lt, known.j.is)
+    , pm-next (at vs) known.symbols.r known.symbols.j (length vs) known.element-vs.value known.step-r.result
+        known.j.result _ lt (got known.element-vs.is lt) known.step-r.ensures.value known.j.is known.symbols.invariant.1
+    )
+
+-- A character that ends the HRP with an error.
+pub parse_prefix-returns-then-b-ge128 {𝓁} : parse_prefix-returns-then-b-ge128-goal {𝓁}
+parse_prefix-returns-then-b-ge128 known =
+    let s = known.args.s.now in
+    let i = known.chars.i in
+    let lt : i < known.args.n = known.chars-test.is in
+    let e : get_or s i 0 ≡ known.element-s.value = sym (got {l = s} {i = i} known.element-s.is (omega (lt, known.requires))) in
+    parse-err s known.args.n _ known.if-n-eq0.is known.chars.invariant.1
+      (sym known.chars.invariant.2 ∙ scan-at s i known.args.n known.chars.has_lower known.chars.has_upper lt
+        ∙ grind (e, known.if-b-ge128.is))
+
+pub parse_prefix-returns-then-b-gt126 {𝓁} : parse_prefix-returns-then-b-gt126-goal {𝓁}
+parse_prefix-returns-then-b-gt126 known =
+    let s = known.args.s.now in
+    let i = known.chars.i in
+    let lt : i < known.args.n = known.chars-test.is in
+    let e : get_or s i 0 ≡ known.element-s.value = sym (got {l = s} {i = i} known.element-s.is (omega (lt, known.requires))) in
+    parse-err s known.args.n _ known.if-n-eq0.is known.chars.invariant.1
+      (sym known.chars.invariant.2 ∙ scan-at s i known.args.n known.chars.has_lower known.chars.has_upper lt
+        ∙ grind (e, known.if-b-ge128.is, known.after-if-b-lt33-2.branch))
+
+pub parse_prefix-returns-then-has_upper {𝓁} : parse_prefix-returns-then-has_upper-goal {𝓁}
+parse_prefix-returns-then-has_upper known =
+    let s = known.args.s.now in
+    let i = known.chars.i in
+    let lt : i < known.args.n = known.chars-test.is in
+    let e : get_or s i 0 ≡ known.element-s.value = sym (got {l = s} {i = i} known.element-s.is (omega (lt, known.requires))) in
+    parse-err s known.args.n _ known.if-n-eq0.is known.chars.invariant.1
+      (sym known.chars.invariant.2 ∙ scan-at s i known.args.n known.chars.has_lower known.chars.has_upper lt
+        ∙ grind (e, known.if-b-ge128.is, known.if-b-lt33.is, known.if-b-gt126.is, known.is_lower.ensures.value,
+            known.if-is_lower.is, known.if-has_upper.is))
+
+pub parse_prefix-returns-then-has_lower {𝓁} : parse_prefix-returns-then-has_lower-goal {𝓁}
+parse_prefix-returns-then-has_lower known =
+    let s = known.args.s.now in
+    let i = known.chars.i in
+    let lt : i < known.args.n = known.chars-test.is in
+    let e : get_or s i 0 ≡ known.element-s.value = sym (got {l = s} {i = i} known.element-s.is (omega (lt, known.requires))) in
+    parse-err s known.args.n _ known.if-n-eq0.is known.chars.invariant.1
+      (sym known.chars.invariant.2 ∙ scan-at s i known.args.n known.chars.has_lower known.chars.has_upper lt
+        ∙ grind (e, known.if-b-ge128.is, known.if-b-lt33.is, known.if-b-gt126.is, known.is_lower.ensures.value,
+            known.if-is_lower.is, known.is_upper.ensures.value, known.if-is_upper.is, known.if-has_lower.is))
+
+pub parse_prefix-returns {𝓁} : parse_prefix-returns-goal {𝓁}
+parse_prefix-returns known =
+    let s = known.args.s.now in
+    let n = known.args.n in
+    let ended : scan s 0 n false false ≡ None =
+      sym known.chars.invariant.2 ∙ scan-end s known.chars.i n known.chars.has_lower known.chars.has_upper known.chars-test.is in
+    parse-ok s n known.if-n-eq0.is known.chars.invariant.1 ended
+      ∙ ap Ok (sym (take-same known.chars.buf s n (omega (known.chars.invariant.3, known.chars.invariant.1)) known.requires
+          (λ k lt. known.chars.invariant.4 k (omega (lt, known.chars.invariant.0, known.chars-test.is)))))
+
+pub write-hrp-preserved {𝓁} : write-hrp-preserved-goal {𝓁}
+write-hrp-preserved known =
+    let h = known.as_bytes-h.result.now in
+    let i = known.hrp.i in
+    let lt : i < length h = omega (known.hrp-test.is, known.len.ensures.value) in
+    let e : known.element-h.value ≡ get_or h i 0 = got {l = h} {i = i} known.element-h.is lt in
+    let small : known.element-h.value < 128 =
+      rw e (hrp-below known.args.hrp.now.buf h known.args.hrp.now.size i known.as_bytes-h.ensures.value lt
+        known.ranges.hrp-invariant.ascii) in
+    let xb : known.cased.result < 128 =
+      rw known.cased.ensures.value (cased-below known.args.upper known.element-h.value small) in
+    ( omega (lt, known.i.is)
+    , below-push known.hrp.out known.borrow-push.new known.cased.result known.hrp.invariant.1 known.push.ensures.value xb
+    , gen-next (hrp_char known.args.upper h) known.hrp.out known.borrow-push.new known.cased.result i known.i.result
+        known.hrp.invariant.2 known.push.ensures.value (known.cased.ensures.value ∙ ap (cased known.args.upper) e)
+        known.i.is
+    )
+
+pub write-symbols-init {𝓁} : write-symbols-init-goal {𝓁}
+write-symbols-init known =
+    let h = known.as_bytes-h.result.now in
+    let ieq : known.hrp.i ≡ length h = omega (known.hrp-test.is, known.len.ensures.value, known.hrp.invariant.0) in
+    ( omega
+    , below-push known.hrp.out known.borrow-push-2.new 49 known.hrp.invariant.1 known.push-2.ensures.value omega
+    , rw (known.push-2.ensures.value, known.hrp.invariant.2, ieq, append-nil (gen (hrp_char known.args.upper h) (length h) ++ [ 49 ])) refl
+    )
+
+pub write-symbols-preserved {𝓁} : write-symbols-preserved-goal {𝓁}
+write-symbols-preserved known =
+    let h = known.as_bytes-h.result.now in
+    let vs = known.args.vs.now in
+    let j = known.symbols.j in
+    let lt : j < length vs = omega (known.symbols-test.is, known.len-2.ensures.value) in
+    let e : known.element-vs.value ≡ get_or vs j 0 = got {l = vs} {i = j} known.element-vs.is lt in
+    let xb : known.char_of.result < 128 = rw known.char_of.ensures.value (char-below known.args.upper known.element-vs.value) in
+    ( omega (lt, known.j.is)
+    , below-push known.symbols.out known.borrow-push-3.new known.char_of.result known.symbols.invariant.1
+        known.push-3.ensures.value xb
+    , pre-gen-next (data_char known.args.upper vs) (gen (hrp_char known.args.upper h) (length h) ++ [ 49 ])
+        known.symbols.out known.borrow-push-3.new known.char_of.result j known.j.result known.symbols.invariant.2
+        known.push-3.ensures.value (known.char_of.ensures.value ∙ ap (char known.args.upper) e) known.j.is
+    )
+
+pub write-check-init {𝓁} : write-check-init-goal {𝓁}
+write-check-init known =
+    let h = known.as_bytes-h.result.now in
+    let vs = known.args.vs.now in
+    let jeq : known.symbols.j ≡ length vs = omega (known.symbols-test.is, known.len-2.ensures.value, known.symbols.invariant.0) in
+    ( omega
+    , known.symbols.invariant.1
+    , rw (known.symbols.invariant.2, jeq,
+          append-nil (gen (hrp_char known.args.upper h) (length h) ++ [ 49 ] ++ gen (data_char known.args.upper vs) (length vs)))
+        refl
+    )
+
+pub write-check-preserved {𝓁} : write-check-preserved-goal {𝓁}
+write-check-preserved known =
+    let h = known.as_bytes-h.result.now in
+    let vs = known.args.vs.now in
+    let t = known.check.t in
+    let lt : t < 6 = known.check-test.is in
+    let xb : known.char_of-2.result < 128 = rw known.char_of-2.ensures.value (char-below known.args.upper ((known.c.result / ((1 * (2 ^ (5 * (5 - t)))) % (2 ^ 32))) % 32)) in
+    ( omega (lt, known.t.is)
+    , below-push known.check.out known.borrow-push-4.new known.char_of-2.result known.check.invariant.1
+        known.push-4.ensures.value xb
+    , pre-gen-next (check_char known.args.upper known.c.result)
+        (gen (hrp_char known.args.upper h) (length h) ++ [ 49 ] ++ gen (data_char known.args.upper vs) (length vs))
+        known.check.out known.borrow-push-4.new known.char_of-2.result t known.t.result known.check.invariant.2
+        known.push-4.ensures.value
+        (known.char_of-2.ensures.value ∙ ap (λ d. char known.args.upper (known.c.result / d % 32)) (pow-small t lt))
+        known.t.is
+    )
+
+pub write-from_utf8_unchecked-requires {𝓁} : write-from_utf8_unchecked-requires-goal {𝓁}
+write-from_utf8_unchecked-requires known = below-utf8 known.check.out known.check.invariant.1
+
+pub write-returns {𝓁} : write-returns-goal {𝓁}
+write-returns known =
+    let vs = known.args.vs.now in
+    let teq : known.check.t ≡ 6 = omega (known.check-test.is, known.check.invariant.0) in
+    let tgt : known.match-variant.target ≡ target known.args.variant =
+      elim known.match-variant.branch [
+        | inl way ↦ rw way.in-Bech32.is way.target-is
+        | inr way ↦ rw way.in-Bech32m.is way.target-is
+      ] in
+    let ceq : known.c.result
+        ≡ bit_xor (pm zero_of (pm (at vs) (hrp_res (take known.args.hrp.now.size known.args.hrp.now.buf)) 0 (length vs)) 0 6)
+            (target known.args.variant) =
+      rw (known.c.is, known.feed_symbols.ensures.value, known.hrp_res.ensures.value, tgt) refl in
+    rw (known.from_utf8_unchecked.ensures.value, known.check.invariant.2, teq, ceq, known.as_bytes-h.ensures.value) refl
+
+pub push_fes-fes-init {𝓁} : push_fes-fes-init-goal {𝓁}
+push_fes-fes-init known =
+    let n = length known.args.input.now in
+    ( omega
+    , rw (known.count.is, known.len.ensures.value, known.len-2.ensures.value) (nfes-split n)
+    , sym (append-nil known.args.out.old)
+    )
+
+pub push_fes-fes-preserved {𝓁} : push_fes-fes-preserved-goal {𝓁}
+push_fes-fes-preserved known =
+    let s = known.args.input.now in
+    let k = known.fes.k in
+    let ev : (known.w.result / ((1 * (2 ^ (11 - (((k % 8) * 5) % 8)))) % (2 ^ 32))) % 32 ≡ fe_at s k =
+      rw (pow-fits ((k % 8) * 5 % 8) (omega), r-eq k, known.w.is, known.byte_at.ensures.value.0,
+          known.byte_at-2.ensures.value.0, known.q.is, q-eq k) refl in
+    ( omega (known.fes-test.is, known.k.is)
+    , known.fes.invariant.1
+    , pre-gen-next (fe_at s) known.args.out.old known.fes.out known.borrow-push.new _ k known.k.result
+        known.fes.invariant.2 known.push.ensures.value ev known.k.is
+    )
+
+pub encode_cased-write-requires {𝓁} : encode_cased-write-requires-goal {𝓁}
+encode_cased-write-requires known j lt =
+    let s = known.args.input.now in
+    let e : known.deref.result.now ≡ fes s =
+      known.deref.ensures.value ∙ known.push_fes.ensures.value ∙ ap (λ l. l ++ fes s) known.new-fes.ensures.value in
+    subst (λ l. get_or l j 0 < 32) (sym e) (fes-small s j)
+
+pub segwit-encode-write-requires {𝓁} : segwit-encode-write-requires-goal {𝓁}
+segwit-encode-write-requires known j lt =
+    let s = known.args.witness_program.now in
+    let v = known.args.witness_version in
+    let e : known.deref.result.now ≡ [ v ] ++ fes s =
+      known.deref.ensures.value ∙ known.push_fes.ensures.value
+        ∙ ap (λ l. l ++ fes s) (known.push.ensures.value ∙ ap (λ l. l ++ [ v ]) known.new-vs.ensures.value) in
+    subst (λ l. get_or l j 0 < 32) (sym e)
+      (pre-small v (fes s) j (omega (known.if-witness_version-gt16.is)) (fes-small s))

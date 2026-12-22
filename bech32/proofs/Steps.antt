@@ -1,0 +1,193 @@
+-- Copyright 2026 The bech32-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One step of each loop: a residue that takes one more symbol, and a list that takes one more element.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], inl, inr, length, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌,
+    ◌≤◌, ◌⊎◌
+from Rattle.bech32.specs use gen, is_lower, is_upper, parse_at, pm, scan, step
+from Rattle.bech32.types use Error
+from native.Bool use leb, ltb
+from native.List use ext_get_or, get_or-take, length-take_of_le, take
+from RattleGenerated.Prelude use Err, Ok, Result, ◌||◌, ◌&&◌, ◌^◌
+from Rattle.bech32.specs use cased, char, charset, fe_at, fes, nfes
+from native.List use elements, lengths
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from native.List use length-take
+from std.Option use some
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-append, get_or-append_right, get_or-eq_default
+from std.Bool use Bool, cond, false, true
+from std.List use append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- The value at a place, from `xs[i]`.
+pub got : {l : List ℕ} {i v : ℕ} → get_elem? l i ≡ Some v → i < length l → v ≡ get_or l i 0
+got {l} {i} {v} at lt = cc (get_elem?-eq-get_or l 0 lt, at)
+
+-- The residue after one more symbol.
+pub pm-next :
+    (f : ℕ → ℕ) (r i n v r2 i2 x : ℕ) → i < n → v ≡ f i → r2 ≡ step r v → i2 ≡ i + 1 → pm f r i (n - i) ≡ x
+    → pm f r2 i2 (n - i2) ≡ x
+pm-next f r i n v r2 i2 x lt ev er ei h =
+    let e1 : n - i ≡ suc (n - suc i) = omega in
+    let h2 : pm f (step r (f i)) (suc i) (n - suc i) ≡ x = rw e1 at h in
+    let e2 : i2 ≡ suc i = omega in
+    rw (er, ev, e2) h2
+
+-- A list with one more element.
+pub gen-next :
+    (f : ℕ → ℕ) (out out2 : List ℕ) (x k k2 : ℕ) → out ≡ gen f k → out2 ≡ out ++ [ x ] → x ≡ f k → k2 ≡ k + 1
+    → out2 ≡ gen f k2
+gen-next f out out2 x k k2 eo e2 ex ek =
+    let e : k2 ≡ suc k = omega in
+    rw (e2, eo, ex, e) refl
+
+-- The same, after a part that stays.
+pub pre-gen-next :
+    (f : ℕ → ℕ) (pre out out2 : List ℕ) (x k k2 : ℕ) → out ≡ pre ++ gen f k → out2 ≡ out ++ [ x ] → x ≡ f k
+    → k2 ≡ k + 1 → out2 ≡ pre ++ gen f k2
+pre-gen-next f pre out out2 x k k2 eo e2 ex ek =
+    let e : k2 ≡ suc k = omega in
+    rw (e2, eo, ex, e, append_assoc pre (gen f k) [ f k ]) refl
+
+-- Each place holds a character below 128; past the end, `get_or` gives 0.
+abbrev pub Below : List ℕ → Type 0
+Below l = (i : ℕ) → get_or l i 0 < 128
+
+pub below-append : (xs ys : List ℕ) → Below xs → Below ys → Below (xs ++ ys)
+below-append xs ys bx byes i =
+    let fits : (i < length xs) ⊎ (length xs ≤ i) = omega in
+    elim fits [
+      | inl small ↦ subst (λ x. x < 128) (sym (get_or-append xs ys 0 i small)) (bx i)
+      | inr large ↦ subst (λ x. x < 128) (sym (get_or-append_right xs ys 0 i large)) (byes (i - length xs))
+    ]
+
+pub below-one : (x : ℕ) → x < 128 → Below [ x ]
+below-one x lt zero = lt
+below-one x lt (suc i) = omega
+
+-- After a push of a character below 128.
+pub below-push : (out out2 : List ℕ) (x : ℕ) → Below out → out2 ≡ out ++ [ x ] → x < 128 → Below out2
+below-push out out2 x b e lt = subst Below (sym e) (below-append out [ x ] b (below-one x lt))
+
+pub when-t {ℓ} : {A : Type ℓ} (b : Bool) (x y : A) → b ≡ true → cond b x y ≡ x
+unfolding cond
+when-t true x y e = refl
+when-t false x y e = absurd (cc e)
+
+pub when-f {ℓ} : {A : Type ℓ} (b : Bool) (x y : A) → b ≡ false → cond b x y ≡ y
+unfolding cond
+when-f true x y e = absurd (cc e)
+when-f false x y e = refl
+
+-- ---- The human-readable part
+
+pub scan-at :
+    (s : List ℕ) (i n : ℕ) (lo up : Bool) → i < n
+    → scan s i (n - i) lo up
+      ≡ cond (leb 128 (get_or s i 0)) (Some (Error.HrpNonAscii (get_or s i 0)))
+          (cond (ltb (get_or s i 0) 33 || ltb 126 (get_or s i 0)) (Some (Error.HrpInvalidByte (get_or s i 0)))
+            (cond (is_lower (get_or s i 0)) (cond up (Some Error.HrpMixedCase) (scan s (suc i) (n - suc i) true up))
+              (cond (is_upper (get_or s i 0)) (cond lo (Some Error.HrpMixedCase) (scan s (suc i) (n - suc i) lo true))
+                (scan s (suc i) (n - suc i) lo up))))
+scan-at s i n lo up lt =
+    let e : n - i ≡ suc (n - suc i) = omega in
+    rw e refl
+
+pub parse-err : (s : List ℕ) (n : ℕ) (e : Error) → ¬ (n ≡ 0) → n ≤ 83 → scan s 0 n false false ≡ Some e → parse_at s n ≡ Err e
+parse-err s n e nz small h = grind (h)
+
+pub parse-ok : (s : List ℕ) (n : ℕ) → ¬ (n ≡ 0) → n ≤ 83 → scan s 0 n false false ≡ None → parse_at s n ≡ Ok (take n s)
+parse-ok s n nz small h = grind (h)
+
+pub scan-end : (s : List ℕ) (i n : ℕ) (lo up : Bool) → n ≤ i → scan s i (n - i) lo up ≡ None
+scan-end s i n lo up le =
+    let e : n - i ≡ zero = omega in
+    rw e refl
+
+-- Two buffers that agree on their first `n` places.
+pub take-same : (buf s : List ℕ) (n : ℕ) → n ≤ length buf → n ≤ length s
+    → ((k : ℕ) → k < n → get_or buf k 0 ≡ get_or s k 0) → take n buf ≡ take n s
+take-same buf s n lb ls h =
+    ext_get_or 0 (take n buf) (take n s) (length-take_of_le n buf lb ∙ sym (length-take_of_le n s ls))
+      (λ k lt.
+        let small : k < n = omega (length-take_of_le n buf lb, lt) in
+        get_or-take n buf k 0 small ∙ h k small ∙ sym (get_or-take n s k 0 small))
+
+-- ---- Characters below 128
+
+abbrev bounded : List ℕ → ℕ → Bool
+bounded [] _ = true
+bounded (x ∷ xs) b = ltb x b && bounded xs b
+
+get_or-bounded : (l : List ℕ) (b v : ℕ) → 0 < b → bounded l b ≡ true → get_or l v 0 < b
+get_or-bounded [] b v pos _ = pos
+get_or-bounded (x ∷ xs) b zero pos h = grind (h)
+get_or-bounded (x ∷ xs) b (suc v) pos h = get_or-bounded xs b v pos (grind (h))
+
+pub cased-below : (u : Bool) (c : ℕ) → c < 128 → cased u c < 128
+cased-below u c lt = grind
+
+pub char-below : (u : Bool) (v : ℕ) → char u v < 128
+char-below u v = cased-below u (get_or charset v 0) (get_or-bounded charset 128 v (omega) refl)
+
+-- A character of the HRP, which `parse` checked.
+pub hrp-below : (buf h : List ℕ) (size i : ℕ) → h ≡ take size buf → i < length h
+    → ((k : ℕ) → k < size → get_or buf k 0 < 128) → get_or h i 0 < 128
+hrp-below buf h size i e lt asc =
+    let lt1 : i < length (take size buf) = subst (λ l. i < length l) e lt in
+    let lt2 : i < size = grind (length-take size buf, lt1) in
+    subst (λ l. get_or l i 0 < 128) (sym e) (subst (λ x. x < 128) (sym (get_or-take size buf i 0 lt2)) (asc i lt2))
+
+-- The shifts of the checksum fit in 32 bits.
+pub pow-small : (t : ℕ) → t < 6 → 1 * 2 ^ (5 * (5 - t)) % 2 ^ 32 ≡ 2 ^ (5 * (5 - t))
+pow-small zero _ = refl
+pow-small (suc zero) _ = refl
+pow-small (suc (suc zero)) _ = refl
+pow-small (suc (suc (suc zero))) _ = refl
+pow-small (suc (suc (suc (suc zero)))) _ = refl
+pow-small (suc (suc (suc (suc (suc zero))))) _ = refl
+pow-small (suc (suc (suc (suc (suc (suc t)))))) lt = absurd (omega)
+
+pub below-utf8 : (text : List ℕ) → Below text → IsUtf8 text
+below-utf8 text below =
+    utf8_of_ascii text (λ i byte lt at.
+      let g : get_elem? text i ≡ some (get_or text i 0) = get_elem?-eq-get_or text 0 lt in
+      let same : get_or text i 0 ≡ byte = cc (g, at) in
+      subst (λ x. x < 128) same (below i))
+
+-- ---- Symbols of five bits
+
+pub gen-small : (f : ℕ → ℕ) (n j : ℕ) → ((k : ℕ) → f k < 32) → get_or (gen f n) j 0 < 32
+gen-small f zero j h = omega
+gen-small f (suc n) j h = grind (elements, lengths, gen-small f n j h, h n)
+
+pub fes-small : (l : List ℕ) (j : ℕ) → get_or (fes l) j 0 < 32
+fes-small l j = gen-small (fe_at l) (nfes (length l)) j (λ k. omega)
+
+pub pre-small : (v : ℕ) (l : List ℕ) (j : ℕ) → v < 32 → ((i : ℕ) → get_or l i 0 < 32) → get_or ([ v ] ++ l) j 0 < 32
+pre-small v l zero small h = small
+pre-small v l (suc j) small h = h j
+
+pub nfes-split : (n : ℕ) → n / 5 * 8 + (n % 5 * 8 + 4) / 5 ≡ nfes n
+nfes-split n = omega
+
+pub q-eq : (k : ℕ) → k / 8 * 5 + k % 8 * 5 / 8 ≡ 5 * k / 8
+q-eq k = omega
+
+pub r-eq : (k : ℕ) → k % 8 * 5 % 8 ≡ 5 * k % 8
+r-eq k = omega
+
+pub pow-fits : (m : ℕ) → m < 8 → 1 * 2 ^ (11 - m) % 2 ^ 32 ≡ 2 ^ (11 - m)
+pow-fits zero _ = refl
+pow-fits (suc zero) _ = refl
+pow-fits (suc (suc zero)) _ = refl
+pow-fits (suc (suc (suc zero))) _ = refl
+pow-fits (suc (suc (suc (suc zero)))) _ = refl
+pow-fits (suc (suc (suc (suc (suc zero))))) _ = refl
+pow-fits (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+pow-fits (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+pow-fits (suc (suc (suc (suc (suc (suc (suc (suc m)))))))) lt = absurd (omega)

@@ -1,0 +1,124 @@
+// Copyright 2026 The bech32-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Segwit addresses, as BIP 173 and BIP 350 define them: a witness version from 0 to 16, and a program of 2 to 40
+//! bytes. Version 0 has the checksum of Bech32, and the later versions that of Bech32m.
+
+use crate::{Error, Hrp, Variant};
+
+/// Witness version 0.
+pub const VERSION_0: u8 = 0;
+
+/// Witness version 1, taproot.
+pub const VERSION_1: u8 = 1;
+
+/// The longest address.
+pub const MAX_STRING_LENGTH: usize = 90;
+
+/// Why a program can't have `n` bytes in version `version`.
+fn program_error(version: u8, n: usize) -> Option<Error>
+    ensures { result ≡ specs.program_error version n }
+{
+    if n < 2 {
+        return Some(Error::WitnessTooShort);
+    }
+    if n > 40 {
+        return Some(Error::WitnessTooLong);
+    }
+    if version == 0 && n != 20 && n != 32 {
+        return Some(Error::InvalidSegwitV0);
+    }
+    None
+}
+
+/// The address of `witness_program` in version `witness_version`, in lower case.
+pub fn encode(hrp: &Hrp, witness_version: u8, witness_program: &[u8]) -> Result<String, Error>
+    ensures { result ≡ specs.segwit_encode (take hrp.now.size hrp.now.buf) witness_version witness_program.now }
+{
+    if witness_version > 16 {
+        return Err(Error::InvalidWitnessVersion(witness_version));
+    }
+    match program_error(witness_version, witness_program.len()) {
+        Some(e) => return Err(e),
+        None => {}
+    }
+    let len = hrp.len() + 1 + (witness_program.len() / 5 * 8 + (witness_program.len() % 5 * 8 + 4) / 5) + 6 + 1;
+    if len > MAX_STRING_LENGTH {
+        return Err(Error::SegwitTooLong(len));
+    }
+    let mut vs: Vec<u8> = Vec::new();
+    vs.push(witness_version);
+    crate::push_fes(&mut vs, witness_program);
+    let variant = if witness_version == 0 { Variant::Bech32 } else { Variant::Bech32m };
+    Ok(crate::write(hrp, &vs, variant, false))
+}
+
+/// The same, for version 0.
+pub fn encode_v0(hrp: &Hrp, witness_program: &[u8]) -> Result<String, Error>
+    ensures { result ≡ specs.segwit_encode (take hrp.now.size hrp.now.buf) 0 witness_program.now }
+{
+    encode(hrp, VERSION_0, witness_program)
+}
+
+/// The same, for version 1.
+pub fn encode_v1(hrp: &Hrp, witness_program: &[u8]) -> Result<String, Error>
+    ensures { result ≡ specs.segwit_encode (take hrp.now.size hrp.now.buf) 1 witness_program.now }
+{
+    encode(hrp, VERSION_1, witness_program)
+}
+
+/// The HRP, the witness version and the program of an address, or why `s` isn't one.
+pub fn decode(s: &str) -> Result<(Hrp, u8, Vec<u8>), Error>
+    ensures {
+        elim result [
+          | Ok x ↦ specs.segwit_decode s.now ≡ Ok (take x.0.size x.0.buf, x.1, x.2)
+          | Err e ↦ specs.segwit_decode s.now ≡ Err e
+        ]
+    }
+{
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    if len > MAX_STRING_LENGTH {
+        return Err(Error::SegwitTooLong(len));
+    }
+    let p = match crate::separator(bytes) {
+        Ok(p) => p,
+        Err(e) => return Err(e),
+    };
+    let hrp = match crate::parse_prefix(bytes, p) {
+        Ok(h) => h,
+        Err(e) => return Err(e),
+    };
+    let m = len - p - 1;
+    if m == 0 {
+        return Err(Error::NoData);
+    }
+    let version = crate::value(bytes[p + 1]);
+    if version > 16 {
+        return Err(Error::InvalidWitnessVersion(version));
+    }
+    if m < 6 {
+        return Err(Error::ChecksumLength);
+    }
+    let target: u32 = if version == 0 { 1 } else { 0x2bc8_30a3 };
+    let r = crate::feed_text(crate::hrp_res(&hrp), bytes, p + 1, m);
+    if r != target {
+        return Err(Error::InvalidResidue(r));
+    }
+    if m - 6 == 0 {
+        return Err(Error::NoData);
+    }
+    let k = m - 6 - 1;
+    let pad = k * 5 % 8;
+    if k > 0 && pad > 4 {
+        return Err(Error::PaddingTooMuch);
+    }
+    if k > 0 && crate::value(bytes[p + 1 + k]) % (1 << pad) != 0 {
+        return Err(Error::PaddingNonZero);
+    }
+    match program_error(version, k * 5 / 8) {
+        Some(e) => return Err(e),
+        None => {}
+    }
+    Ok((hrp, version, crate::to_bytes(bytes, p + 2, k)))
+}

@@ -1,0 +1,12 @@
+-- Copyright 2026 The bech32-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The benchmark encodes with RFC 4648, whose padding `=` is ASCII.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

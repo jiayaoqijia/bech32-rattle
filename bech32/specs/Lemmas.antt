@@ -1,0 +1,225 @@
+-- Copyright 2026 The bech32-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws for callers.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌
+from Rattle.bech32.specs use at, fe_at, gen_if, pm, step, zero_of
+from native.List use get_or
+from RattleGenerated.Prelude use List
+from std.Logic use inl, inr, ◌⊎◌
+from native.Bits use
+    bit_xor-div-two-pow, bit_xor-lt-two-pow, bit_xor-mod-two-pow, bit_xor-mul-two-pow, bit_xor-zero, bit_xor_assoc,
+    bit_xor_cancel_left, bit_xor_comm, zero-bit_xor
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- ---- The checksum
+
+-- A symbol added to the residue can be added after the step.
+xor-if : (b : Bool) (c x g : ℕ) → cond b (bit_xor (bit_xor c x) g) (bit_xor c x) ≡ bit_xor (cond b (bit_xor c g) c) x
+unfolding cond
+xor-if true c x g =
+    bit_xor_assoc c x g ∙ ap (bit_xor c) (bit_xor_comm x g) ∙ sym (bit_xor_assoc c g x)
+xor-if false c x g = refl
+
+gen_if-xor : (top i g c x : ℕ) → gen_if top i g (bit_xor c x) ≡ bit_xor (gen_if top i g c) x
+gen_if-xor top i g c x = xor-if _ c x g
+
+pub step-split : (r x : ℕ) → step r x ≡ bit_xor (step r 0) x
+step-split r x =
+    let top = r / 33554432 in
+    let c = r % 33554432 * 32 in
+    let in0 : bit_xor c x ≡ bit_xor (bit_xor c 0) x = ap (λ y. bit_xor y x) (sym (bit_xor-zero c)) in
+    ap (λ y. gen_if top 4 705979059 (gen_if top 3 1027748829 (gen_if top 2 513874426 (gen_if top 1 642813549
+          (gen_if top 0 996825010 y))))) in0
+      ∙ ap (λ y. gen_if top 4 705979059 (gen_if top 3 1027748829 (gen_if top 2 513874426 (gen_if top 1 642813549 y))))
+          (gen_if-xor top 0 996825010 (bit_xor c 0) x)
+      ∙ ap (λ y. gen_if top 4 705979059 (gen_if top 3 1027748829 (gen_if top 2 513874426 y)))
+          (gen_if-xor top 1 642813549 _ x)
+      ∙ ap (λ y. gen_if top 4 705979059 (gen_if top 3 1027748829 y)) (gen_if-xor top 2 513874426 _ x)
+      ∙ ap (λ y. gen_if top 4 705979059 y) (gen_if-xor top 3 1027748829 _ x)
+      ∙ gen_if-xor top 4 705979059 _ x
+
+-- Bits below the top five don't change which generators are added.
+pub step-shift : (r p : ℕ) → p < 33554432 → step (bit_xor r p) 0 ≡ step r (p * 32)
+step-shift r p small =
+    let top : bit_xor r p / 33554432 ≡ r / 33554432 =
+      bit_xor-div-two-pow 25 r p ∙ ap (bit_xor (r / 33554432)) (the-zero p small) ∙ bit_xor-zero (r / 33554432) in
+    let low : bit_xor r p % 33554432 * 32 ≡ bit_xor (r % 33554432 * 32) (p * 32) =
+      ap (λ y. y * 32) (bit_xor-mod-two-pow 25 r p ∙ ap (bit_xor (r % 33554432)) (the-same p small))
+        ∙ bit_xor-mul-two-pow 5 (r % 33554432) p in
+    let low0 : bit_xor (bit_xor r p % 33554432 * 32) 0 ≡ bit_xor (r % 33554432 * 32) (p * 32) =
+      bit_xor-zero _ ∙ low in
+    rw (top, low0) refl
+  where
+    the-zero : (p : ℕ) → p < 33554432 → p / 33554432 ≡ 0
+    the-zero p small = omega
+    the-same : (p : ℕ) → p < 33554432 → p % 33554432 ≡ p
+    the-same p small = omega
+
+-- A symbol below 32 fills the five bits that a step opens.
+pub xor-low : (p v : ℕ) → v < 32 → bit_xor (p * 32) v ≡ p * 32 + v
+xor-low p v small =
+    let hi : bit_xor (p * 32) v / 32 ≡ p =
+      bit_xor-div-two-pow 5 (p * 32) v ∙ rw (div-mul p, small-div v small) (bit_xor-zero p) in
+    let lo : bit_xor (p * 32) v % 32 ≡ v =
+      bit_xor-mod-two-pow 5 (p * 32) v ∙ rw (mod-mul p, small-mod v small) (zero-bit_xor v) in
+    omega (hi, lo)
+  where
+    div-mul : (p : ℕ) → p * 32 / 32 ≡ p
+    div-mul p = omega
+    mod-mul : (p : ℕ) → p * 32 % 32 ≡ 0
+    mod-mul p = omega
+    small-div : (v : ℕ) → v < 32 → v / 32 ≡ 0
+    small-div v small = omega
+    small-mod : (v : ℕ) → v < 32 → v % 32 ≡ v
+    small-mod v small = omega
+
+-- One step over the residue `r` plus `p`, with the symbol `v`: the step over `r` with 0, plus `p` and `v`.
+pub step-plus : (r p v : ℕ) → p < 33554432 → v < 32 → step (bit_xor r p) v ≡ bit_xor (step r 0) (p * 32 + v)
+step-plus r p v small sv =
+    step-split (bit_xor r p) v ∙ ap (λ y. bit_xor y v) (step-shift r p small ∙ step-split r (p * 32))
+      ∙ bit_xor_assoc (step r 0) (p * 32) v ∙ ap (bit_xor (step r 0)) (xor-low p v sv)
+
+small-if : (b : Bool) (c g : ℕ) → c < 1073741824 → g < 1073741824 → cond b (bit_xor c g) c < 1073741824
+unfolding cond
+small-if true c g sc sg = bit_xor-lt-two-pow 30 c g sc sg
+small-if false c g sc sg = sc
+
+gen_if-small : (top i g c : ℕ) → c < 1073741824 → g < 1073741824 → gen_if top i g c < 1073741824
+gen_if-small top i g c sc sg = small-if _ c g sc sg
+
+-- A residue after a step has 30 bits.
+pub step-small : (r v : ℕ) → v < 32 → step r v < 1073741824
+step-small r v sv =
+    let top = r / 33554432 in
+    let base : bit_xor (r % 33554432 * 32) v < 1073741824 = bit_xor-lt-two-pow 30 _ v (omega) (omega) in
+    gen_if-small top 4 705979059 _ (gen_if-small top 3 1027748829 _ (gen_if-small top 2 513874426 _
+      (gen_if-small top 1 642813549 _ (gen_if-small top 0 996825010 _ base (omega)) (omega)) (omega)) (omega)) (omega)
+
+next : (z s p c q : ℕ) → s ≡ bit_xor z p → p < 33554432 → c < 32 → q ≡ p * 32 + c → step s c ≡ bit_xor (step z 0) q
+next z s p c q es sp sc eq = ap (λ y. step y c) es ∙ step-plus z p c sp sc ∙ ap (bit_xor (step z 0)) (sym eq)
+
+-- The six symbols of the checksum that `write` appends bring the residue to the target: its symbols are those of
+-- the residue after six zeros, plus the target, and each step adds them in.
+pub checksum-residue : (r t : ℕ) → t < 1073741824
+    → pm (λ i. bit_xor (pm zero_of r 0 6) t / 2 ^ (5 * (5 - i)) % 32) r 0 6 ≡ t
+checksum-residue r t st =
+    let z1 = step r 0 in
+    let z2 = step z1 0 in
+    let z3 = step z2 0 in
+    let z4 = step z3 0 in
+    let z5 = step z4 0 in
+    let z6 = step z5 0 in
+    let c = bit_xor z6 t in
+    let sc : c < 1073741824 = bit_xor-lt-two-pow 30 z6 t (step-small z5 0 (omega)) st in
+    let f : ℕ → ℕ = λ i. c / 2 ^ (5 * (5 - i)) % 32 in
+    let s1 = step r (f 0) in
+    let s2 = step s1 (f 1) in
+    let s3 = step s2 (f 2) in
+    let s4 = step s3 (f 3) in
+    let s5 = step s4 (f 4) in
+    let e0 : r ≡ bit_xor r (c / 1073741824) = sym (bit_xor-zero r) ∙ ap (bit_xor r) (omega (sc)) in
+    let e1 : s1 ≡ bit_xor z1 (c / 33554432) = next r r (c / 1073741824) (f 0) _ e0 (omega (sc)) (omega) (omega) in
+    let e2 : s2 ≡ bit_xor z2 (c / 1048576) = next z1 s1 _ (f 1) _ e1 (omega (sc)) (omega) (omega) in
+    let e3 : s3 ≡ bit_xor z3 (c / 32768) = next z2 s2 _ (f 2) _ e2 (omega (sc)) (omega) (omega) in
+    let e4 : s4 ≡ bit_xor z4 (c / 1024) = next z3 s3 _ (f 3) _ e3 (omega (sc)) (omega) (omega) in
+    let e5 : s5 ≡ bit_xor z5 (c / 32) = next z4 s4 _ (f 4) _ e4 (omega (sc)) (omega) (omega) in
+    let e6 : step s5 (f 5) ≡ bit_xor z6 c = next z5 s5 _ (f 5) c e5 (omega (sc)) (omega) (omega) in
+    e6 ∙ bit_xor_cancel_left z6 t
+
+-- ---- Bytes back from symbols
+
+-- The symbol `j` of `l`, when `5 j` is `8 i + e`.
+pub fe-is : (l : List ℕ) (j i i2 e : ℕ) → 5 * j / 8 ≡ i → i + 1 ≡ i2 → 5 * j % 8 ≡ e
+    → fe_at l j ≡ (get_or l i 0 * 256 + get_or l i2 0) / 2 ^ (11 - e) % 32
+fe-is l j i i2 e ei e2 ee = rw (ei, e2, ee) refl
+
+-- The arithmetic of each of the five places of a byte in its group: three symbols around it give it back.
+
+byte-0 : (x0 x1 x2 x3 x4 x5 x6 : ℕ) → x0 < 256 → x1 < 256 → x2 < 256 → x3 < 256 → x4 < 256 → x5 < 256
+    → x6 < 256
+    → ((x0 * 256 + x1) / 2048 % 32 * 1024 + (x0 * 256 + x1) / 64 % 32 * 32
+      + (x1 * 256 + x2) / 512 % 32) / 128 % 256 ≡ x0
+byte-0 x0 x1 x2 x3 x4 x5 x6 b0 b1 b2 b3 b4 b5 b6 = omega
+
+byte-1 : (x0 x1 x2 x3 x4 x5 x6 : ℕ) → x0 < 256 → x1 < 256 → x2 < 256 → x3 < 256 → x4 < 256 → x5 < 256
+    → x6 < 256
+    → ((x0 * 256 + x1) / 64 % 32 * 1024 + (x1 * 256 + x2) / 512 % 32 * 32
+      + (x1 * 256 + x2) / 16 % 32) / 16 % 256 ≡ x1
+byte-1 x0 x1 x2 x3 x4 x5 x6 b0 b1 b2 b3 b4 b5 b6 = omega
+
+byte-2 : (x0 x1 x2 x3 x4 x5 x6 : ℕ) → x0 < 256 → x1 < 256 → x2 < 256 → x3 < 256 → x4 < 256 → x5 < 256
+    → x6 < 256
+    → ((x1 * 256 + x2) / 16 % 32 * 1024 + (x2 * 256 + x3) / 128 % 32 * 32
+      + (x3 * 256 + x4) / 1024 % 32) / 64 % 256 ≡ x2
+byte-2 x0 x1 x2 x3 x4 x5 x6 b0 b1 b2 b3 b4 b5 b6 = omega
+
+byte-3 : (x0 x1 x2 x3 x4 x5 x6 : ℕ) → x0 < 256 → x1 < 256 → x2 < 256 → x3 < 256 → x4 < 256 → x5 < 256
+    → x6 < 256
+    → ((x2 * 256 + x3) / 128 % 32 * 1024 + (x3 * 256 + x4) / 1024 % 32 * 32
+      + (x3 * 256 + x4) / 32 % 32) / 8 % 256 ≡ x3
+byte-3 x0 x1 x2 x3 x4 x5 x6 b0 b1 b2 b3 b4 b5 b6 = omega
+
+byte-4 : (x0 x1 x2 x3 x4 x5 x6 : ℕ) → x0 < 256 → x1 < 256 → x2 < 256 → x3 < 256 → x4 < 256 → x5 < 256
+    → x6 < 256
+    → ((x3 * 256 + x4) / 32 % 32 * 1024 + (x4 * 256 + x5) / 256 % 32 * 32
+      + (x5 * 256 + x6) / 2048 % 32) / 32 % 256 ≡ x4
+byte-4 x0 x1 x2 x3 x4 x5 x6 b0 b1 b2 b3 b4 b5 b6 = omega
+
+-- Byte `k` of the symbols of `l` is byte `k` of `l`.
+pub byte-back : (l : List ℕ) (k : ℕ) → ((i : ℕ) → get_or l i 0 < 256)
+    → (fe_at l (8 * k / 5) * 1024 + fe_at l (8 * k / 5 + 1) * 32 + fe_at l (8 * k / 5 + 2)) / 2 ^ (7 - 8 * k % 5) % 256
+      ≡ get_or l k 0
+byte-back l k small =
+    let a = k / 5 in
+    let cases : (k % 5 ≡ 0) ⊎ ((k % 5 ≡ 1) ⊎ ((k % 5 ≡ 2) ⊎ ((k % 5 ≡ 3) ⊎ (k % 5 ≡ 4)))) = omega in
+    elim cases [
+      | inl h ↦
+          let ke : k ≡ 5 * a + 0 = omega (h) in
+          let s0 = fe-is l (8 * k / 5) (5 * a + 0) (5 * a + 1) 0 (omega (h)) (omega) (omega (h)) in
+          let s1 = fe-is l (8 * k / 5 + 1) (5 * a + 0) (5 * a + 1) 5 (omega (h)) (omega) (omega (h)) in
+          let s2 = fe-is l (8 * k / 5 + 2) (5 * a + 1) (5 * a + 2) 2 (omega (h)) (omega) (omega (h)) in
+          let se : 8 * k % 5 ≡ 0 = omega (h) in
+          rw (s0, s1, s2, se) (byte-0 (get_or l (5 * a + 0) 0) (get_or l (5 * a + 1) 0) (get_or l (5 * a + 2) 0) (get_or l (5 * a + 3) 0) (get_or l (5 * a + 4) 0) (get_or l (5 * a + 5) 0) (get_or l (5 * a + 6) 0)
+            (small (5 * a + 0)) (small (5 * a + 1)) (small (5 * a + 2)) (small (5 * a + 3)) (small (5 * a + 4)) (small (5 * a + 5)) (small (5 * a + 6))
+          ∙ ap (λ i. get_or l i 0) (sym ke))
+      | inr (inl h) ↦
+          let ke : k ≡ 5 * a + 1 = omega (h) in
+          let s0 = fe-is l (8 * k / 5) (5 * a + 0) (5 * a + 1) 5 (omega (h)) (omega) (omega (h)) in
+          let s1 = fe-is l (8 * k / 5 + 1) (5 * a + 1) (5 * a + 2) 2 (omega (h)) (omega) (omega (h)) in
+          let s2 = fe-is l (8 * k / 5 + 2) (5 * a + 1) (5 * a + 2) 7 (omega (h)) (omega) (omega (h)) in
+          let se : 8 * k % 5 ≡ 3 = omega (h) in
+          rw (s0, s1, s2, se) (byte-1 (get_or l (5 * a + 0) 0) (get_or l (5 * a + 1) 0) (get_or l (5 * a + 2) 0) (get_or l (5 * a + 3) 0) (get_or l (5 * a + 4) 0) (get_or l (5 * a + 5) 0) (get_or l (5 * a + 6) 0)
+            (small (5 * a + 0)) (small (5 * a + 1)) (small (5 * a + 2)) (small (5 * a + 3)) (small (5 * a + 4)) (small (5 * a + 5)) (small (5 * a + 6))
+          ∙ ap (λ i. get_or l i 0) (sym ke))
+      | inr (inr (inl h)) ↦
+          let ke : k ≡ 5 * a + 2 = omega (h) in
+          let s0 = fe-is l (8 * k / 5) (5 * a + 1) (5 * a + 2) 7 (omega (h)) (omega) (omega (h)) in
+          let s1 = fe-is l (8 * k / 5 + 1) (5 * a + 2) (5 * a + 3) 4 (omega (h)) (omega) (omega (h)) in
+          let s2 = fe-is l (8 * k / 5 + 2) (5 * a + 3) (5 * a + 4) 1 (omega (h)) (omega) (omega (h)) in
+          let se : 8 * k % 5 ≡ 1 = omega (h) in
+          rw (s0, s1, s2, se) (byte-2 (get_or l (5 * a + 0) 0) (get_or l (5 * a + 1) 0) (get_or l (5 * a + 2) 0) (get_or l (5 * a + 3) 0) (get_or l (5 * a + 4) 0) (get_or l (5 * a + 5) 0) (get_or l (5 * a + 6) 0)
+            (small (5 * a + 0)) (small (5 * a + 1)) (small (5 * a + 2)) (small (5 * a + 3)) (small (5 * a + 4)) (small (5 * a + 5)) (small (5 * a + 6))
+          ∙ ap (λ i. get_or l i 0) (sym ke))
+      | inr (inr (inr (inl h))) ↦
+          let ke : k ≡ 5 * a + 3 = omega (h) in
+          let s0 = fe-is l (8 * k / 5) (5 * a + 2) (5 * a + 3) 4 (omega (h)) (omega) (omega (h)) in
+          let s1 = fe-is l (8 * k / 5 + 1) (5 * a + 3) (5 * a + 4) 1 (omega (h)) (omega) (omega (h)) in
+          let s2 = fe-is l (8 * k / 5 + 2) (5 * a + 3) (5 * a + 4) 6 (omega (h)) (omega) (omega (h)) in
+          let se : 8 * k % 5 ≡ 4 = omega (h) in
+          rw (s0, s1, s2, se) (byte-3 (get_or l (5 * a + 0) 0) (get_or l (5 * a + 1) 0) (get_or l (5 * a + 2) 0) (get_or l (5 * a + 3) 0) (get_or l (5 * a + 4) 0) (get_or l (5 * a + 5) 0) (get_or l (5 * a + 6) 0)
+            (small (5 * a + 0)) (small (5 * a + 1)) (small (5 * a + 2)) (small (5 * a + 3)) (small (5 * a + 4)) (small (5 * a + 5)) (small (5 * a + 6))
+          ∙ ap (λ i. get_or l i 0) (sym ke))
+      | inr (inr (inr (inr h))) ↦
+          let ke : k ≡ 5 * a + 4 = omega (h) in
+          let s0 = fe-is l (8 * k / 5) (5 * a + 3) (5 * a + 4) 6 (omega (h)) (omega) (omega (h)) in
+          let s1 = fe-is l (8 * k / 5 + 1) (5 * a + 4) (5 * a + 5) 3 (omega (h)) (omega) (omega (h)) in
+          let s2 = fe-is l (8 * k / 5 + 2) (5 * a + 5) (5 * a + 6) 0 (omega (h)) (omega) (omega (h)) in
+          let se : 8 * k % 5 ≡ 2 = omega (h) in
+          rw (s0, s1, s2, se) (byte-4 (get_or l (5 * a + 0) 0) (get_or l (5 * a + 1) 0) (get_or l (5 * a + 2) 0) (get_or l (5 * a + 3) 0) (get_or l (5 * a + 4) 0) (get_or l (5 * a + 5) 0) (get_or l (5 * a + 6) 0)
+            (small (5 * a + 0)) (small (5 * a + 1)) (small (5 * a + 2)) (small (5 * a + 3)) (small (5 * a + 4)) (small (5 * a + 5)) (small (5 * a + 6))
+          ∙ ap (λ i. get_or l i 0) (sym ke))
+    ]

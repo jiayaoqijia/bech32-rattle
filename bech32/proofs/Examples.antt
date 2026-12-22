@@ -1,0 +1,131 @@
+-- Copyright 2026 The bech32-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Known strings, which the proof checker computes from the definition: valid strings and addresses of the test
+-- vectors of BIP 173 and BIP 350, and some that they list as invalid, with the reason that this port gives. The
+-- last, version 8 with a Bech32 checksum, is valid under BIP 173 but not under BIP 350, which asks for Bech32m.
+from RattleGenerated.Prelude use Err, List, Ok, Result, [], false, true, ℕ, ◌∷◌, ◌≡◌
+from Rattle.bech32.specs use decode, segwit_decode, segwit_encode
+from Rattle.bech32.types use Error
+from std.Path use refl
+
+-- "A12UEL5L" is valid.
+pub example-1 :
+    decode [ 65, 49, 50, 85, 69, 76, 53, 76 ] ≡ Ok ([ 65 ], [])
+example-1 = refl
+
+-- "a12uel5l" is valid.
+pub example-2 :
+    decode [ 97, 49, 50, 117, 101, 108, 53, 108 ] ≡ Ok ([ 97 ], [])
+example-2 = refl
+
+-- "abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw" is valid.
+pub example-3 :
+    decode [ 97, 98, 99, 100, 101, 102, 49, 113, 112, 122, 114, 121, 57, 120, 56, 103, 102, 50, 116, 118, 100, 119, 48,
+    115, 51, 106, 110, 53, 52, 107, 104, 99, 101, 54, 109, 117, 97, 55, 108, 109, 113, 113, 113, 120, 119 ] ≡ Ok ([
+    97, 98, 99, 100, 101, 102 ], [ 0, 68, 50, 20, 199, 66, 84, 182, 53, 207, 132, 101, 58, 86, 215, 198, 117, 190,
+    119, 223 ])
+example-3 = refl
+
+-- "?1ezyfcl" is valid.
+pub example-4 :
+    decode [ 63, 49, 101, 122, 121, 102, 99, 108 ] ≡ Ok ([ 63 ], [])
+example-4 = refl
+
+-- "A1LQFN3A" is valid.
+pub example-5 :
+    decode [ 65, 49, 76, 81, 70, 78, 51, 65 ] ≡ Ok ([ 65 ], [])
+example-5 = refl
+
+-- "a1lqfn3a" is valid.
+pub example-6 :
+    decode [ 97, 49, 108, 113, 102, 110, 51, 97 ] ≡ Ok ([ 97 ], [])
+example-6 = refl
+
+-- "abcdef1l7aum6echk45nj3s0wdvt2fg8x9yrzpqzd3ryx" is valid.
+pub example-7 :
+    decode [ 97, 98, 99, 100, 101, 102, 49, 108, 55, 97, 117, 109, 54, 101, 99, 104, 107, 52, 53, 110, 106, 51, 115, 48,
+    119, 100, 118, 116, 50, 102, 103, 56, 120, 57, 121, 114, 122, 112, 113, 122, 100, 51, 114, 121, 120 ] ≡ Ok ([
+    97, 98, 99, 100, 101, 102 ], [ 255, 187, 205, 235, 56, 189, 171, 73, 202, 48, 123, 154, 197, 169, 40, 57, 138,
+    65, 136, 32 ])
+example-7 = refl
+
+-- "?1v759aa" is valid.
+pub example-8 :
+    decode [ 63, 49, 118, 55, 53, 57, 97, 97 ] ≡ Ok ([ 63 ], [])
+example-8 = refl
+
+-- "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4" is version 0.
+pub example-9 :
+    segwit_decode [ 66, 67, 49, 81, 87, 53, 48, 56, 68, 54, 81, 69, 74, 88, 84, 68, 71, 52, 89, 53, 82, 51, 90, 65, 82,
+    86, 65, 82, 89, 48, 67, 53, 88, 87, 55, 75, 86, 56, 70, 51, 84, 52 ] ≡ Ok ([ 66, 67 ], 0, [ 117, 30, 118, 232,
+    25, 145, 150, 212, 84, 148, 28, 69, 209, 179, 163, 35, 241, 67, 59, 214 ])
+example-9 = refl
+
+-- and it is written in lower case.
+pub example-10 :
+    segwit_encode [ 98, 99 ] 0 [ 117, 30, 118, 232, 25, 145, 150, 212, 84, 148, 28, 69, 209, 179, 163, 35, 241, 67, 59,
+    214 ] ≡ Ok [ 98, 99, 49, 113, 119, 53, 48, 56, 100, 54, 113, 101, 106, 120, 116, 100, 103, 52, 121, 53, 114, 51,
+    122, 97, 114, 118, 97, 114, 121, 48, 99, 53, 120, 119, 55, 107, 118, 56, 102, 51, 116, 52 ]
+example-10 = refl
+
+-- "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0" is version 1.
+pub example-11 :
+    segwit_decode [ 98, 99, 49, 112, 48, 120, 108, 120, 118, 108, 104, 101, 109, 106, 97, 54, 99, 52, 100, 113, 118, 50,
+    50, 117, 97, 112, 99, 116, 113, 117, 112, 102, 104, 108, 120, 109, 57, 104, 56, 122, 51, 107, 50, 101, 55, 50,
+    113, 52, 107, 57, 104, 99, 122, 55, 118, 113, 122, 107, 53, 106, 106, 48 ] ≡ Ok ([ 98, 99 ], 1, [ 121, 190, 102,
+    126, 249, 220, 187, 172, 85, 160, 98, 149, 206, 135, 11, 7, 2, 155, 252, 219, 45, 206, 40, 217, 89, 242, 129,
+    91, 22, 248, 23, 152 ])
+example-11 = refl
+
+-- and it is written in lower case.
+pub example-12 :
+    segwit_encode [ 98, 99 ] 1 [ 121, 190, 102, 126, 249, 220, 187, 172, 85, 160, 98, 149, 206, 135, 11, 7, 2, 155, 252,
+    219, 45, 206, 40, 217, 89, 242, 129, 91, 22, 248, 23, 152 ] ≡ Ok [ 98, 99, 49, 112, 48, 120, 108, 120, 118, 108,
+    104, 101, 109, 106, 97, 54, 99, 52, 100, 113, 118, 50, 50, 117, 97, 112, 99, 116, 113, 117, 112, 102, 104, 108,
+    120, 109, 57, 104, 56, 122, 51, 107, 50, 101, 55, 50, 113, 52, 107, 57, 104, 99, 122, 55, 118, 113, 122, 107,
+    53, 106, 106, 48 ]
+example-12 = refl
+
+-- 'pzry9x0s0muk' is refused.
+pub example-13 :
+    decode [ 112, 122, 114, 121, 57, 120, 48, 115, 48, 109, 117, 107 ] ≡ Err Error.MissingSeparator
+example-13 = refl
+
+-- '1pzry9x0s0muk' is refused.
+pub example-14 :
+    decode [ 49, 112, 122, 114, 121, 57, 120, 48, 115, 48, 109, 117, 107 ] ≡ Err Error.HrpEmpty
+example-14 = refl
+
+-- 'x1b4n0q5v' is refused.
+pub example-15 :
+    decode [ 120, 49, 98, 52, 110, 48, 113, 53, 118 ] ≡ Err (Error.InvalidChar 98)
+example-15 = refl
+
+-- 'li1dgmt3' is refused.
+pub example-16 :
+    decode [ 108, 105, 49, 100, 103, 109, 116, 51 ] ≡ Err Error.ChecksumLength
+example-16 = refl
+
+-- 'de1lg7wt\x7f' is refused.
+pub example-17 :
+    decode [ 100, 101, 49, 108, 103, 55, 119, 116, 127 ] ≡ Err (Error.InvalidChar 127)
+example-17 = refl
+
+-- "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sL5k7" is refused.
+pub example-18 :
+    segwit_decode [ 116, 98, 49, 113, 114, 112, 51, 51, 103, 48, 113, 53, 99, 53, 116, 120, 115, 112, 57, 97, 114, 121,
+    115, 114, 120, 52, 107, 54, 122, 100, 107, 102, 115, 52, 110, 99, 101, 52, 120, 106, 48, 103, 100, 99, 99, 99,
+    101, 102, 118, 112, 121, 115, 120, 102, 51, 113, 48, 115, 76, 53, 107, 55 ] ≡ Err Error.MixedCase
+example-18 = refl
+
+-- "BC1QR508D6QEJXTDG4Y5R3ZARVARYV98GJ9P" is refused.
+pub example-19 :
+    segwit_decode [ 66, 67, 49, 81, 82, 53, 48, 56, 68, 54, 81, 69, 74, 88, 84, 68, 71, 52, 89, 53, 82, 51, 90, 65, 82,
+    86, 65, 82, 89, 86, 57, 56, 71, 74, 57, 80 ] ≡ Err Error.InvalidSegwitV0
+example-19 = refl
+
+-- "bc1gmk9yu" is refused.
+pub example-20 :
+    segwit_decode [ 98, 99, 49, 103, 109, 107, 57, 121, 117 ] ≡ Err (Error.InvalidResidue 1)
+example-20 = refl

@@ -1,0 +1,105 @@
+-- Copyright 2026 The bech32-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, false, length, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.bech32.crate.given use
+    feed_symbols-given, feed_text-given, hrp_res-given, parse_prefix-given, separator-given,
+    push_fes-given, to_bytes-given, write-given
+from Rattle.bech32.specs use
+    at, byte_at, check_char, chk, data_char, fe_at, gen, high_of, hrp_char, low_of, nfes, pm, scan, step, sv, zero_of
+from native.List use get_or, replicate
+
+abbrev pub Below : List ℕ → Type 0
+Below l = (i : ℕ) → get_or l i 0 < 128
+
+abbrev pub push_fes {𝓁} : push_fes-given {𝓁, _}
+push_fes = record {
+  fes = λ now.
+    (now.k ≤ now.count) × (now.count ≡ nfes (length now.input.now))
+    × (now.out.old ≡ now.args.out.old ++ gen (fe_at now.input.now) now.k);
+  fes-measure = λ now. now.count - now.k;
+}
+
+abbrev pub to_bytes {𝓁} : to_bytes-given {𝓁, _}
+to_bytes = record {
+  bytes = λ now.
+    (now.k ≤ now.count) × (now.count ≡ 5 * now.m / 8) × (now.out ≡ gen (byte_at now.s.now now.from now.m) now.k);
+  bytes-measure = λ now. now.count - now.k;
+}
+
+abbrev pub hrp_res {𝓁} : hrp_res-given {𝓁, _}
+hrp_res = record {
+  high = λ now.
+    (now.i ≤ length now.h.now)
+    × (pm (high_of now.h.now) now.r now.i (length now.h.now - now.i) ≡ pm (high_of now.h.now) 1 0 (length now.h.now));
+  high-measure = λ now. length now.h - now.i;
+  low = λ now.
+    (now.k ≤ length now.h.now)
+    × (now.r-initial ≡ step (pm (high_of now.h.now) 1 0 (length now.h.now)) 0)
+    × (pm (low_of now.h.now) now.r now.k (length now.h.now - now.k)
+       ≡ pm (low_of now.h.now) now.r-initial 0 (length now.h.now));
+  low-measure = λ now. length now.h - now.k;
+}
+
+abbrev pub feed_symbols {𝓁} : feed_symbols-given {𝓁, _}
+feed_symbols = record {
+  symbols = λ now.
+    (now.j ≤ length now.vs.now)
+    × (pm (at now.vs.now) now.r now.j (length now.vs.now - now.j) ≡ pm (at now.vs.now) now.args.r 0 (length now.vs.now));
+  symbols-measure = λ now. length now.vs - now.j;
+  zeros = λ now.
+    (now.z ≤ 6) × (now.r-initial ≡ pm (at now.vs.now) now.args.r 0 (length now.vs.now))
+    × (pm zero_of now.r now.z (6 - now.z) ≡ pm zero_of now.r-initial 0 6);
+  zeros-measure = λ now. 6 - now.z;
+}
+
+abbrev pub feed_text {𝓁} : feed_text-given {𝓁, _}
+feed_text = record {
+  text = λ now.
+    (now.j ≤ now.m)
+    × (pm (sv now.s.now now.from now.m) now.r now.j (now.m - now.j) ≡ pm (sv now.s.now now.from now.m) now.args.r 0 now.m);
+  text-measure = λ now. now.m - now.j;
+}
+
+abbrev pub separator {𝓁} : separator-given {𝓁, _}
+separator = record {
+  back = λ now.
+    (now.n ≤ length now.s.now)
+    × (chk now.s.now now.n now.sep now.has_upper now.has_lower ≡ chk now.s.now (length now.s.now) None false false)
+    × ((p : ℕ) → now.sep ≡ Some p → p < length now.s.now);
+  back-measure = λ now. now.n;
+}
+
+abbrev pub parse_prefix {𝓁} : parse_prefix-given {𝓁, _}
+parse_prefix = record {
+  chars = λ now.
+    (now.i ≤ now.n) × (now.n ≤ 83)
+    × (scan now.s.now now.i (now.n - now.i) now.has_lower now.has_upper ≡ scan now.s.now 0 now.n false false)
+    × (length now.buf ≡ 83) × ((k : ℕ) → k < now.i → get_or now.buf k 0 ≡ get_or now.s.now k 0)
+    × ((k : ℕ) → k < now.i → get_or now.s.now k 0 < 128);
+  chars-measure = λ now. now.n - now.i;
+}
+
+abbrev pub write {𝓁} : write-given {𝓁, _}
+write = record {
+  hrp = λ now.
+    (now.i ≤ length now.h.now) × Below now.out × (now.out ≡ gen (hrp_char now.upper now.h.now) now.i);
+  hrp-measure = λ now. length now.h - now.i;
+  symbols = λ now.
+    (now.j ≤ length now.vs.now) × Below now.out
+    × (now.out ≡ gen (hrp_char now.upper now.h.now) (length now.h.now) ++ [ 49 ] ++ gen (data_char now.upper now.vs.now) now.j);
+  symbols-measure = λ now. length now.vs - now.j;
+  check = λ now.
+    (now.t ≤ 6) × Below now.out
+    × (now.out
+       ≡ gen (hrp_char now.upper now.h.now) (length now.h.now) ++ [ 49 ] ++ gen (data_char now.upper now.vs.now) (length now.vs.now)
+         ++ gen (check_char now.upper now.c) now.t);
+  check-measure = λ now. 6 - now.t;
+}

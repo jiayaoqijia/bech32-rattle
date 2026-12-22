@@ -1,0 +1,517 @@
+// Copyright 2026 The bech32-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Bech32 and Bech32m strings, as BIP 173 and BIP 350 define them, with the main interface of the Rust crate
+//! `bech32`: parse a human-readable part, encode bytes with a checksum, decode a string, and segwit addresses.
+//!
+//! `specs/Lib.antt` says what the string of some bytes is, and what a string decodes to or why it doesn't. The
+//! contracts say that each function here gives exactly that.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use std::fmt;
+
+pub mod segwit;
+
+ghost { from native.List use get_or, replicate };
+ghost { from std.List use map };
+
+/// The alphabet of BIP 173, in the order of the symbols.
+const CHARSET: [u8; 32] = *b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+/// The symbol of each ASCII character, in either case, and 255 for none.
+const TABLE: [u8; 128] = [
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 15, 255, 10, 17, 21, 20, 26, 30, 7, 5, 255, 255, 255, 255, 255, 255, 255, 29, 255, 24, 13, 25, 9, 8, 23,
+    255, 18, 22, 31, 27, 19, 255, 1, 0, 3, 16, 11, 28, 12, 14, 6, 4, 2, 255, 255, 255, 255, 255, 255, 29, 255, 24, 13,
+    25, 9, 8, 23, 255, 18, 22, 31, 27, 19, 255, 1, 0, 3, 16, 11, 28, 12, 14, 6, 4, 2, 255, 255, 255, 255, 255,
+];
+
+/// The longest HRP.
+const MAX_HRP_LEN: usize = 83;
+
+/// The longest string whose checksum the crate checks.
+const CODE_LENGTH: usize = 1023;
+
+/// Which checksum: that of BIP 173, or that of BIP 350.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Variant {
+    /// BIP 173.
+    Bech32,
+    /// BIP 350.
+    Bech32m,
+}
+
+/// The human-readable part: 1 to 83 characters from `!` to `~`, not both upper and lower case.
+///
+/// A contract sees its characters as `take self.size self.buf`.
+#[derive(Debug, Clone, Copy)]
+pub struct Hrp {
+    buf: [u8; 83],
+    size: usize,
+
+    ghost small: { size ≤ 83 },
+    ghost ascii: { (k : ℕ) → k < size → get_or buf k 0 < 128 },
+}
+
+impl Hrp {
+    /// Parses an HRP, or says why `hrp` isn't one.
+    pub fn parse(hrp: &str) -> Result<Hrp, Error>
+        ensures {
+            elim result [
+              | Ok h ↦ specs.parse_at hrp.now (length hrp.now) ≡ Ok (take h.size h.buf)
+              | Err e ↦ specs.parse_at hrp.now (length hrp.now) ≡ Err e
+            ]
+        }
+    {
+        let bytes = hrp.as_bytes();
+        parse_prefix(bytes, bytes.len())
+    }
+
+    /// How many characters it has.
+    pub fn len(&self) -> usize
+        ensures { result ≡ self.now.size }
+    {
+        self.size
+    }
+
+    /// Its characters, in the case in which they were parsed.
+    pub fn as_bytes(&self) -> &[u8]
+        ensures { result.now ≡ take self.now.size self.now.buf }
+    {
+        let (part, _) = self.buf.split_at(self.size);
+        part
+    }
+}
+
+/// The HRP of the first `n` bytes of `s`.
+fn parse_prefix(s: &[u8], n: usize) -> Result<Hrp, Error>
+    requires { n ≤ length s.now }
+    ensures {
+        elim result [
+          | Ok h ↦ specs.parse_at s.now n ≡ Ok (take h.size h.buf)
+          | Err e ↦ specs.parse_at s.now n ≡ Err e
+        ]
+    }
+{
+    if n == 0 {
+        return Err(Error::HrpEmpty);
+    }
+    if n > MAX_HRP_LEN {
+        return Err(Error::HrpTooLong(n));
+    }
+    let mut buf = [0u8; 83];
+    let mut has_lower = false;
+    let mut has_upper = false;
+    let mut i: usize = 0;
+    'chars: while i < n {
+        let b = s[i];
+        if b >= 128 {
+            return Err(Error::HrpNonAscii(b));
+        }
+        if b < 33 || b > 126 {
+            return Err(Error::HrpInvalidByte(b));
+        }
+        if is_lower(b) {
+            if has_upper {
+                return Err(Error::HrpMixedCase);
+            }
+            has_lower = true;
+        } else if is_upper(b) {
+            if has_lower {
+                return Err(Error::HrpMixedCase);
+            }
+            has_upper = true;
+        }
+        buf[i] = b;
+        i += 1;
+    }
+    Ok(Hrp { buf, size: n })
+}
+
+const fn is_lower(c: u8) -> bool
+    ensures { result ≡ specs.is_lower c }
+{
+    c >= 97 && c <= 122
+}
+
+const fn is_upper(c: u8) -> bool
+    ensures { result ≡ specs.is_upper c }
+{
+    c >= 65 && c <= 90
+}
+
+fn to_lower(c: u8) -> u8
+    ensures { result ≡ specs.to_lower c }
+{
+    if is_upper(c) { c + 32 } else { c }
+}
+
+fn cased(upper: bool, c: u8) -> u8
+    ensures { result ≡ specs.cased upper c }
+{
+    if upper {
+        if is_lower(c) { c - 32 } else { c }
+    } else {
+        to_lower(c)
+    }
+}
+
+/// The symbol of a character, or 255.
+fn value(c: u8) -> u8
+    ensures { (result ≡ specs.value c) × ((result < 32) ⊎ (result ≡ 255)) }
+{
+    if c < 128 { TABLE[c as usize] } else { 255 }
+}
+
+/// The character of a symbol below 32.
+fn char_of(upper: bool, v: u8) -> u8
+    requires { v < 32 }
+    ensures { result ≡ specs.char upper v }
+{
+    cased(upper, CHARSET[v as usize])
+}
+
+/// One step of the polymod of BIP 173.
+fn step(r: u32, v: u8) -> u32
+    ensures { result ≡ specs.step r v }
+{
+    let top = r / 0x0200_0000;
+    let mut c = (r % 0x0200_0000) * 32 ^ (v as u32);
+    if top % 2 == 1 {
+        c ^= 0x3b6a_57b2;
+    }
+    if top / 2 % 2 == 1 {
+        c ^= 0x2650_8e6d;
+    }
+    if top / 4 % 2 == 1 {
+        c ^= 0x1ea1_19fa;
+    }
+    if top / 8 % 2 == 1 {
+        c ^= 0x3d42_33dd;
+    }
+    if top / 16 % 2 == 1 {
+        c ^= 0x2a14_62b3;
+    }
+    c
+}
+
+/// The residue of an HRP, expanded as BIP 173 says.
+fn hrp_res(hrp: &Hrp) -> u32
+    ensures { result ≡ specs.hrp_res (take hrp.now.size hrp.now.buf) }
+{
+    let h = hrp.as_bytes();
+    let mut r: u32 = 1;
+    let mut i: usize = 0;
+    'high: while i < h.len() {
+        r = step(r, to_lower(h[i]) / 32);
+        i += 1;
+    }
+    r = step(r, 0);
+    let mut k: usize = 0;
+    'low: while k < h.len() {
+        r = step(r, to_lower(h[k]) % 32);
+        k += 1;
+    }
+    r
+}
+
+/// The residue after the symbols of the `m` characters of `s` from `from` on.
+fn feed_text(r: u32, s: &[u8], from: usize, m: usize) -> u32
+    requires { from + m ≤ length s.now }
+    ensures { result ≡ specs.pm (specs.sv s.now from m) r 0 m }
+{
+    let mut r = r;
+    let mut j: usize = 0;
+    'text: while j < m {
+        r = step(r, value(s[from + j]));
+        j += 1;
+    }
+    r
+}
+
+/// The residue after the symbols `vs`, and then six zeros.
+fn feed_symbols(r: u32, vs: &[u8]) -> u32
+    ensures { result ≡ specs.pm specs.zero_of (specs.pm (specs.at vs.now) r 0 (length vs.now)) 0 6 }
+{
+    let mut r = r;
+    let mut j: usize = 0;
+    'symbols: while j < vs.len() {
+        r = step(r, vs[j]);
+        j += 1;
+    }
+    let mut z: usize = 0;
+    'zeros: while z < 6 {
+        r = step(r, 0);
+        z += 1;
+    }
+    r
+}
+
+/// The symbol of the character `j` of the `m` from `from` on, and 0 past them.
+fn sv(s: &[u8], from: usize, m: usize, j: usize) -> u32
+    requires { from + m ≤ length s.now }
+    ensures { (result ≡ specs.sv s.now from m j) × (result < 256) }
+{
+    if j < m { value(s[from + j]) as u32 } else { 0 }
+}
+
+/// The bytes of the `m` characters of `s` from `from` on. Bits past the last whole byte are dropped.
+fn to_bytes(s: &[u8], from: usize, m: usize) -> Vec<u8>
+    requires { from + m ≤ length s.now }
+    ensures { result ≡ specs.bytes_of s.now from m }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let count = m / 8 * 5 + m % 8 * 5 / 8;
+    let mut k: usize = 0;
+    'bytes: while k < count {
+        let q = k / 5 * 8 + k % 5 * 8 / 5;
+        let w = sv(s, from, m, q) * 1024 + sv(s, from, m, q + 1) * 32 + sv(s, from, m, q + 2);
+        out.push((w / (1 << (7 - k % 5 * 8 % 5)) % 256) as u8);
+        k += 1;
+    }
+    out
+}
+
+/// The byte at `i`, and 0 past the end.
+fn byte_at(input: &[u8], i: usize) -> u32
+    ensures { (result ≡ specs.at input.now i) × (result < 256) }
+{
+    if i < input.len() { input[i] as u32 } else { 0 }
+}
+
+/// Appends the symbols of `input` to `out`: five bits each, the last padded with zeros.
+fn push_fes(out: &mut Vec<u8>, input: &[u8])
+    ensures { out.new ≡ out.old ++ specs.fes input.now }
+{
+    let count = input.len() / 5 * 8 + (input.len() % 5 * 8 + 4) / 5;
+    let mut k: usize = 0;
+    'fes: while k < count {
+        let q = k / 8 * 5 + k % 8 * 5 / 8;
+        let w = byte_at(input, q) * 256 + byte_at(input, q + 1);
+        out.push((w / (1 << (11 - k % 8 * 5 % 8)) % 32) as u8);
+        k += 1;
+    }
+}
+
+/// Writes the HRP, the separator, the symbols `vs` and the checksum.
+fn write(hrp: &Hrp, vs: &[u8], variant: Variant, upper: bool) -> String
+    requires { (j : ℕ) → j < length vs.now → get_or vs.now j 0 < 32 }
+    ensures { result ≡ specs.write upper variant (take hrp.now.size hrp.now.buf) vs.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let h = hrp.as_bytes();
+    let mut i: usize = 0;
+    'hrp: while i < h.len() {
+        out.push(cased(upper, h[i]));
+        i += 1;
+    }
+    out.push(b'1');
+    let mut j: usize = 0;
+    'symbols: while j < vs.len() {
+        out.push(char_of(upper, vs[j]));
+        j += 1;
+    }
+    let target: u32 = match variant {
+        Variant::Bech32 => 1,
+        Variant::Bech32m => 0x2bc8_30a3,
+    };
+    let c = feed_symbols(hrp_res(hrp), vs) ^ target;
+    let mut t: usize = 0;
+    'check: while t < 6 {
+        out.push(char_of(upper, (c / (1 << (5 * (5 - t))) % 32) as u8));
+        t += 1;
+    }
+    unsafe { String::from_utf8_unchecked(out) }
+}
+
+/// How long the string of `input` with this HRP is, with a checksum.
+pub fn encoded_length(hrp: &Hrp, input: &[u8]) -> Result<usize, Error>
+    ensures {
+        result ≡ cond (ltb 1023 (specs.encoded_length (take hrp.now.size hrp.now.buf) (length input.now)))
+          (Err (types.Error.TooLong (specs.encoded_length (take hrp.now.size hrp.now.buf) (length input.now))))
+          (Ok (specs.encoded_length (take hrp.now.size hrp.now.buf) (length input.now)))
+    }
+{
+    let len = hrp.size + 1 + (input.len() / 5 * 8 + (input.len() % 5 * 8 + 4) / 5) + 6;
+    if len > CODE_LENGTH { Err(Error::TooLong(len)) } else { Ok(len) }
+}
+
+/// The string of `input`, in lower case, with the checksum of `variant`.
+pub fn encode(hrp: &Hrp, input: &[u8], variant: Variant) -> Result<String, Error>
+    ensures { result ≡ specs.encode false variant (take hrp.now.size hrp.now.buf) input.now }
+{
+    encode_lower(hrp, input, variant)
+}
+
+/// The same.
+pub fn encode_lower(hrp: &Hrp, input: &[u8], variant: Variant) -> Result<String, Error>
+    ensures { result ≡ specs.encode false variant (take hrp.now.size hrp.now.buf) input.now }
+{
+    encode_cased(hrp, input, variant, false)
+}
+
+/// The same, in upper case.
+pub fn encode_upper(hrp: &Hrp, input: &[u8], variant: Variant) -> Result<String, Error>
+    ensures { result ≡ specs.encode true variant (take hrp.now.size hrp.now.buf) input.now }
+{
+    encode_cased(hrp, input, variant, true)
+}
+
+fn encode_cased(hrp: &Hrp, input: &[u8], variant: Variant, upper: bool) -> Result<String, Error>
+    ensures { result ≡ specs.encode upper variant (take hrp.now.size hrp.now.buf) input.now }
+{
+    match encoded_length(hrp, input) {
+        Ok(_) => {}
+        Err(e) => return Err(e),
+    }
+    let mut fes: Vec<u8> = Vec::new();
+    push_fes(&mut fes, input);
+    Ok(write(hrp, &fes, variant, upper))
+}
+
+/// Where the separator is: the characters are checked from the end, as the crate does.
+fn separator(s: &[u8]) -> Result<usize, Error>
+    ensures {
+        (result ≡ specs.chk s.now (length s.now) None false false)
+        × elim result [ | Ok p ↦ p < length s.now | Err _ ↦ ⊤ ]
+    }
+{
+    let mut sep: Option<usize> = None;
+    let mut has_upper = false;
+    let mut has_lower = false;
+    let mut n = s.len();
+    'back: while n > 0 {
+        n -= 1;
+        let c = s[n];
+        if c == b'1' && sep.is_none() {
+            sep = Some(n);
+        }
+        if sep.is_none() && value(c) == 255 {
+            return Err(Error::InvalidChar(c));
+        }
+        if is_upper(c) {
+            has_upper = true;
+        } else if is_lower(c) {
+            has_lower = true;
+        }
+    }
+    if has_upper && has_lower {
+        return Err(Error::MixedCase);
+    }
+    match sep {
+        Some(p) => Ok(p),
+        None => Err(Error::MissingSeparator),
+    }
+}
+
+/// The HRP and the bytes of a string with a valid Bech32 or Bech32m checksum.
+pub fn decode(s: &str) -> Result<(Hrp, Vec<u8>), Error>
+    ensures {
+        elim result [
+          | Ok x ↦ specs.decode s.now ≡ Ok (take x.0.size x.0.buf, x.1)
+          | Err e ↦ specs.decode s.now ≡ Err e
+        ]
+    }
+{
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let p = match separator(bytes) {
+        Ok(p) => p,
+        Err(e) => return Err(e),
+    };
+    let hrp = match parse_prefix(bytes, p) {
+        Ok(h) => h,
+        Err(e) => return Err(e),
+    };
+    if len > CODE_LENGTH {
+        return Err(Error::CodeLength(len));
+    }
+    let m = len - p - 1;
+    if m < 6 {
+        return Err(Error::ChecksumLength);
+    }
+    let r = feed_text(hrp_res(&hrp), bytes, p + 1, m);
+    if r != 0x2bc8_30a3 && r != 1 {
+        return Err(Error::InvalidResidue(r));
+    }
+    Ok((hrp, to_bytes(bytes, p + 1, m - 6)))
+}
+
+/// Why a string can't be read or written.
+///
+/// The crate has a tree of error types; here they are one enum, with a variant for each leaf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// No `1` in the string.
+    MissingSeparator,
+    /// A character after the separator, or anywhere if there is none, that isn't in the alphabet.
+    InvalidChar(u8),
+    /// The string has both upper and lower case.
+    MixedCase,
+    /// The HRP is empty.
+    HrpEmpty,
+    /// The HRP has more than 83 characters.
+    HrpTooLong(usize),
+    /// A byte of the HRP isn't ASCII.
+    HrpNonAscii(u8),
+    /// A character of the HRP isn't from `!` to `~`.
+    HrpInvalidByte(u8),
+    /// The HRP has both upper and lower case.
+    HrpMixedCase,
+    /// The string is longer than 1023 characters, the most whose checksum is checked.
+    CodeLength(usize),
+    /// The input part is shorter than a checksum.
+    ChecksumLength,
+    /// The checksum is wrong: the residue is neither that of Bech32 nor that of Bech32m.
+    InvalidResidue(u32),
+    /// The string would be longer than 1023 characters.
+    TooLong(usize),
+    /// A segwit address would be, or is, longer than 90 characters.
+    SegwitTooLong(usize),
+    /// A segwit address has no witness version.
+    NoData,
+    /// The witness version is more than 16.
+    InvalidWitnessVersion(u8),
+    /// The program has more than 4 bits of padding.
+    PaddingTooMuch,
+    /// The padding of the program isn't 0.
+    PaddingNonZero,
+    /// The program has fewer than 2 bytes.
+    WitnessTooShort,
+    /// The program has more than 40 bytes.
+    WitnessTooLong,
+    /// A version 0 program has neither 20 nor 32 bytes.
+    InvalidSegwitV0,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Error::MissingSeparator => f.write_str("missing human-readable separator, \"1\""),
+            Error::InvalidChar(c) => write!(f, "invalid character (code={})", c),
+            Error::MixedCase => f.write_str("mixed-case strings not allowed"),
+            Error::HrpEmpty => f.write_str("hrp is empty, must have at least 1 character"),
+            Error::HrpTooLong(n) => write!(f, "hrp is too long, found {} characters, must be <= 83", n),
+            Error::HrpNonAscii(c) => write!(f, "byte {} of the hrp is not ASCII", c),
+            Error::HrpInvalidByte(c) => write!(f, "byte value is not valid US-ASCII: '{:x}'", c),
+            Error::HrpMixedCase => f.write_str("hrp cannot mix upper and lower case"),
+            Error::CodeLength(n) => write!(f, "encoded length {} exceeds maximum (code length) 1023", n),
+            Error::ChecksumLength => f.write_str("string too short, must be at least 6 characters"),
+            Error::InvalidResidue(r) => write!(f, "residue {:x} did not match target", r),
+            Error::TooLong(n) => write!(f, "encoded length {} exceeds maximum (code length) 1023", n),
+            Error::SegwitTooLong(n) => write!(f, "encoded length {} exceeds maximum (90 characters)", n),
+            Error::NoData => f.write_str("no input found"),
+            Error::InvalidWitnessVersion(v) => write!(f, "invalid segwit witness version: {}", v),
+            Error::PaddingTooMuch => f.write_str("the input payload has too many bits of padding"),
+            Error::PaddingNonZero => f.write_str("the input payload is padded with non-zero bits"),
+            Error::WitnessTooShort => f.write_str("witness program is less than 2 bytes long"),
+            Error::WitnessTooLong => f.write_str("witness program is more than 40 bytes long"),
+            Error::InvalidSegwitV0 => f.write_str("the segwit v0 witness is not 20 or 32 bytes long"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

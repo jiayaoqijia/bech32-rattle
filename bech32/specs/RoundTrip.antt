@@ -1,0 +1,645 @@
+-- Copyright 2026 The bech32-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Decoding what was encoded gives the HRP and the bytes back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], bit_xor, eqb, leb, length, ltb, not, ℕ,
+    inl, inr, ◌⊎◌, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.bech32.specs use
+    at, byte_at, bytes_of, cased, char, charset, check_char, chk, data_char, high_of, hrp_char, hrp_res, low_of, decode, encode, parse_at, program_error, program_of, segwit_decode, segwit_encode, variant_of, pm, residue, scan, step, target, to_lower, to_upper, write,
+    zero_of, fe_at, fes, gen, is_lower, is_none, is_upper, nfes, sv, table, value
+from Rattle.bech32.specs.Lemmas use byte-back, checksum-residue, fe-is
+from Rattle.bech32.types use Error, Variant
+from native.List use
+    elements, ext_get_or, get_or, get_or-append, get_or-append_right, get_or-eq_default, get_or-take, length-append,
+    length-take_of_le, lengths, take, take-take
+from native.Nat use zero-div, zero-mod
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- ---- Lists made by `gen`
+
+pub length-gen : (f : ℕ → ℕ) (n : ℕ) → length (gen f n) ≡ n
+length-gen f zero = refl
+length-gen f (suc n) = length-append (gen f n) [ f n ] ∙ omega (length-gen f n)
+
+pub get_or-gen : (f : ℕ → ℕ) (n k : ℕ) → k < n → get_or (gen f n) k 0 ≡ f k
+get_or-gen f zero k lt = absurd (omega)
+get_or-gen f (suc n) k lt = grind (elements, lengths, length-gen f n, get_or-gen f n k)
+
+pub gen-ext : (f g : ℕ → ℕ) (n : ℕ) → ((k : ℕ) → k < n → f k ≡ g k) → gen f n ≡ gen g n
+gen-ext f g zero h = refl
+gen-ext f g (suc n) h =
+    rw (gen-ext f g n (λ k lt. h k (omega)), h n (omega)) refl
+
+pub gen-get : (l : List ℕ) → gen (at l) (length l) ≡ l
+gen-get l =
+    ext_get_or 0 (gen (at l) (length l)) l (length-gen (at l) (length l))
+      (λ i lt. get_or-gen (at l) (length l) i (omega (lt, length-gen (at l) (length l))))
+
+-- ---- The symbols of the bytes, and the bytes of the symbols
+
+pub fe-small : (l : List ℕ) (j : ℕ) → fe_at l j < 32
+fe-small l j = omega
+
+-- Past the symbols, only zeros.
+pub fe-past : (l : List ℕ) (j : ℕ) → nfes (length l) ≤ j → fe_at l j ≡ 0
+fe-past l j le =
+    let a : get_or l (5 * j / 8) 0 ≡ 0 = get_or-eq_default l 0 (omega) in
+    let b : get_or l (5 * j / 8 + 1) 0 ≡ 0 = get_or-eq_default l 0 (omega) in
+    rw (a, b) (ap (λ y. y % 32) (zero-div (2 ^ (11 - 5 * j % 8))) ∙ zero-mod 32)
+
+-- If the symbols read from a string are those of `l`, its bytes are `l`.
+pub bytes-back : (s l : List ℕ) (from : ℕ) → ((i : ℕ) → get_or l i 0 < 256)
+    → ((j : ℕ) → sv s from (nfes (length l)) j ≡ fe_at l j)
+    → bytes_of s from (nfes (length l)) ≡ l
+bytes-back s l from small same =
+    let m = nfes (length l) in
+    let each : (k : ℕ) → k < 5 * m / 8 → byte_at s from m k ≡ at l k =
+      λ k lt. rw (same (8 * k / 5), same (8 * k / 5 + 1), same (8 * k / 5 + 2)) (byte-back l k small) in
+    let count : 5 * m / 8 ≡ length l = omega in
+    gen-ext (byte_at s from m) (at l) (5 * m / 8) each ∙ ap (gen (at l)) count ∙ gen-get l
+
+-- ---- Finding the separator
+
+-- What holds of the characters below `n` while `chk` is still looking for the separator at `p`, or once it has found
+-- it.
+abbrev pub Before : List ℕ → ℕ → ℕ → Option ℕ → Type 0
+Before s p n sep =
+    ((p < n) × (sep ≡ None) × (get_or s p 0 ≡ 49)
+      × ((i : ℕ) → p < i → i < n → (eqb (get_or s i 0) 49 ≡ false) × (eqb (value (get_or s i 0)) 255 ≡ false)))
+    ⊎ (sep ≡ Some p)
+
+-- A string without upper case letters.
+pub chk-lower : (s : List ℕ) (p n : ℕ) (sep : Option ℕ) (lo : Bool)
+    → ((i : ℕ) → i < n → is_upper (get_or s i 0) ≡ false) → Before s p n sep → chk s n sep false lo ≡ Ok p
+chk-lower s p zero sep lo up st =
+    elim st [
+      | inl b ↦ absurd (omega (b.0))
+      | inr e ↦ grind (e)
+    ]
+chk-lower s p (suc n) sep lo up st =
+    let c = get_or s n 0 in
+    let uc : is_upper c ≡ false = up n (omega) in
+    let up2 : (i : ℕ) → i < n → is_upper (get_or s i 0) ≡ false = λ i lt. up i (omega) in
+    let lo2 = lo || (not (is_upper c) && is_lower c) in
+    elim st [
+      | inl b ↦
+          let cases : (p ≡ n) ⊎ (p < n) = omega (b.0) in
+          elim cases [
+            | inl e ↦
+                let ec : c ≡ 49 = ap (λ i. get_or s i 0) (sym e) ∙ b.2 in
+                let rest : chk s n (Some n) false lo2 ≡ Ok p = chk-lower s p n (Some n) lo2 up2 (inr (ap Some (sym e))) in
+                grind (ec, uc, b.1, rest)
+            | inr lt ↦
+                let notsep = b.3 n lt (omega) in
+                let rest : chk s n None false lo2 ≡ Ok p =
+                  chk-lower s p n None lo2 up2 (inl (lt, refl, b.2, λ i a z. b.3 i a (omega))) in
+                grind (notsep.0, notsep.1, uc, b.1, rest)
+          ]
+      | inr e ↦
+          let rest : chk s n (Some p) false lo2 ≡ Ok p = chk-lower s p n (Some p) lo2 up2 (inr refl) in
+          grind (e, uc, rest)
+    ]
+
+-- A string without lower case letters.
+pub chk-upper : (s : List ℕ) (p n : ℕ) (sep : Option ℕ) (up : Bool)
+    → ((i : ℕ) → i < n → is_lower (get_or s i 0) ≡ false) → Before s p n sep → chk s n sep up false ≡ Ok p
+chk-upper s p zero sep up low st =
+    elim st [
+      | inl b ↦ absurd (omega (b.0))
+      | inr e ↦ grind (e)
+    ]
+chk-upper s p (suc n) sep up low st =
+    let c = get_or s n 0 in
+    let uc : is_lower c ≡ false = low n (omega) in
+    let low2 : (i : ℕ) → i < n → is_lower (get_or s i 0) ≡ false = λ i lt. low i (omega) in
+    let up2 = up || is_upper c in
+    elim st [
+      | inl b ↦
+          let cases : (p ≡ n) ⊎ (p < n) = omega (b.0) in
+          elim cases [
+            | inl e ↦
+                let ec : c ≡ 49 = ap (λ i. get_or s i 0) (sym e) ∙ b.2 in
+                let rest : chk s n (Some n) up2 false ≡ Ok p = chk-upper s p n (Some n) up2 low2 (inr (ap Some (sym e))) in
+                grind (ec, uc, b.1, rest)
+            | inr lt ↦
+                let notsep = b.3 n lt (omega) in
+                let rest : chk s n None up2 false ≡ Ok p =
+                  chk-upper s p n None up2 low2 (inl (lt, refl, b.2, λ i a z. b.3 i a (omega))) in
+                grind (notsep.0, notsep.1, uc, b.1, rest)
+          ]
+      | inr e ↦
+          let rest : chk s n (Some p) up2 false ≡ Ok p = chk-upper s p n (Some p) up2 low2 (inr refl) in
+          grind (e, uc, rest)
+    ]
+
+-- ---- The written string, place by place
+
+pub written-length : (u : Bool) (v : Variant) (h vs : List ℕ) → length (write u v h vs) ≡ length h + 1 + length vs + 6
+written-length u v h vs =
+    grind (lengths, length-gen (hrp_char u h) (length h), length-gen (data_char u vs) (length vs),
+      length-gen (check_char u (bit_xor (pm zero_of (pm (at vs) (hrp_res h) 0 (length vs)) 0 6) (target v))) 6)
+
+-- Its parts, and their lengths.
+abbrev pub part1 : Bool → List ℕ → List ℕ
+part1 u h = gen (hrp_char u h) (length h) ++ [ 49 ]
+
+abbrev pub part2 : Bool → List ℕ → List ℕ → List ℕ
+part2 u h vs = part1 u h ++ gen (data_char u vs) (length vs)
+
+abbrev pub csum : Variant → List ℕ → List ℕ → ℕ
+csum v h vs = bit_xor (pm zero_of (pm (at vs) (hrp_res h) 0 (length vs)) 0 6) (target v)
+
+len1 : (u : Bool) (h : List ℕ) → length (part1 u h) ≡ length h + 1
+len1 u h = length-append (gen (hrp_char u h) (length h)) [ 49 ] ∙ ap (λ n. n + 1) (length-gen (hrp_char u h) (length h))
+
+len2 : (u : Bool) (h vs : List ℕ) → length (part2 u h vs) ≡ length h + 1 + length vs
+len2 u h vs =
+    length-append (part1 u h) (gen (data_char u vs) (length vs))
+      ∙ omega (len1 u h, length-gen (data_char u vs) (length vs))
+
+pub written-hrp : (u : Bool) (v : Variant) (h vs : List ℕ) (k : ℕ) → k < length h
+    → get_or (write u v h vs) k 0 ≡ cased u (at h k)
+written-hrp u v h vs k lt =
+    get_or-append (part2 u h vs) (gen (check_char u (csum v h vs)) 6) 0 k (omega (len2 u h vs))
+      ∙ get_or-append (part1 u h) (gen (data_char u vs) (length vs)) 0 k (omega (len1 u h))
+      ∙ get_or-append (gen (hrp_char u h) (length h)) [ 49 ] 0 k (omega (length-gen (hrp_char u h) (length h)))
+      ∙ get_or-gen (hrp_char u h) (length h) k lt
+
+pub written-sep : (u : Bool) (v : Variant) (h vs : List ℕ) → get_or (write u v h vs) (length h) 0 ≡ 49
+written-sep u v h vs =
+    let g = gen (hrp_char u h) (length h) in
+    let zero-at : length h - length g ≡ 0 = omega (length-gen (hrp_char u h) (length h)) in
+    get_or-append (part2 u h vs) (gen (check_char u (csum v h vs)) 6) 0 (length h) (omega (len2 u h vs))
+      ∙ get_or-append (part1 u h) (gen (data_char u vs) (length vs)) 0 (length h) (omega (len1 u h))
+      ∙ get_or-append_right g [ 49 ] 0 (length h) (omega (length-gen (hrp_char u h) (length h)))
+      ∙ ap (λ i. get_or [ 49 ] i 0) zero-at
+
+pub written-data : (u : Bool) (v : Variant) (h vs : List ℕ) (j : ℕ) → j < length vs
+    → get_or (write u v h vs) (length h + 1 + j) 0 ≡ char u (at vs j)
+written-data u v h vs j lt =
+    let k = length h + 1 + j in
+    let back : k - length (part1 u h) ≡ j = omega (len1 u h) in
+    get_or-append (part2 u h vs) (gen (check_char u (csum v h vs)) 6) 0 k (omega (len2 u h vs))
+      ∙ get_or-append_right (part1 u h) (gen (data_char u vs) (length vs)) 0 k (omega (len1 u h))
+      ∙ ap (λ i. get_or (gen (data_char u vs) (length vs)) i 0) back
+      ∙ get_or-gen (data_char u vs) (length vs) j lt
+
+pub written-check : (u : Bool) (v : Variant) (h vs : List ℕ) (t : ℕ) → t < 6
+    → get_or (write u v h vs) (length h + 1 + length vs + t) 0 ≡ check_char u (csum v h vs) t
+written-check u v h vs t lt =
+    let k = length h + 1 + length vs + t in
+    let back : k - length (part2 u h vs) ≡ t = omega (len2 u h vs) in
+    get_or-append_right (part2 u h vs) (gen (check_char u (csum v h vs)) 6) 0 k (omega (len2 u h vs))
+      ∙ ap (λ i. get_or (gen (check_char u (csum v h vs)) 6) i 0) back
+      ∙ get_or-gen (check_char u (csum v h vs)) 6 t lt
+
+-- ---- Characters
+
+abbrev pub good : Bool → ℕ → Bool
+good u v = eqb (value (char u v)) v && not (eqb (char u v) 49) && not (cond u (is_lower (char u v)) (is_upper (char u v)))
+
+abbrev pub all-good : Bool → ℕ → Bool
+all-good u zero = true
+all-good u (suc n) = all-good u n && good u n
+
+all-good-32 : (u : Bool) → all-good u 32 ≡ true
+unfolding cond
+all-good-32 true = refl
+all-good-32 false = refl
+
+pick : (u : Bool) (n v : ℕ) → all-good u n ≡ true → v < n → good u v ≡ true
+pick u zero v h lt = absurd (omega)
+pick u (suc n) v h lt =
+    let cases : (v < n) ⊎ (v ≡ n) = omega in
+    elim cases [
+      | inl a ↦ pick u n v (grind (h)) a
+      | inr e ↦ grind (h, e)
+    ]
+
+pub good-char : (u : Bool) (v : ℕ) → v < 32 → good u v ≡ true
+good-char u v lt = pick u 32 v (all-good-32 u) lt
+
+pub value-char : (u : Bool) (v : ℕ) → v < 32 → value (char u v) ≡ v
+value-char u v lt = grind (good-char u v lt)
+
+pub char-not-sep : (u : Bool) (v : ℕ) → v < 32 → eqb (char u v) 49 ≡ false
+char-not-sep u v lt = grind (good-char u v lt)
+
+pub char-not-upper : (v : ℕ) → v < 32 → is_upper (char false v) ≡ false
+char-not-upper v lt = grind (good-char false v lt)
+
+pub char-not-lower : (v : ℕ) → v < 32 → is_lower (char true v) ≡ false
+char-not-lower v lt = grind (good-char true v lt)
+
+pub cased-not-upper : (c : ℕ) → is_upper (cased false c) ≡ false
+cased-not-upper c = grind
+
+pub cased-not-lower : (c : ℕ) → is_lower (cased true c) ≡ false
+cased-not-lower c = grind
+
+pub cased-range : (u : Bool) (c : ℕ) → 33 ≤ c → c ≤ 126 → (33 ≤ cased u c) × (cased u c ≤ 126)
+cased-range u c a b = (grind, grind)
+
+pub lower-cased : (u : Bool) (c : ℕ) → to_lower (cased u c) ≡ to_lower c
+lower-cased u c = grind
+
+-- ---- The residue of a written string
+
+pub pm-shift : (f g : ℕ → ℕ) (r i j n : ℕ) → ((k : ℕ) → k < n → f (i + k) ≡ g (j + k)) → pm f r i n ≡ pm g r j n
+pm-shift f g r i j zero h = refl
+pm-shift f g r i j (suc n) h =
+    let e0 : f i ≡ g j = ap f (omega) ∙ h 0 (omega) ∙ ap g (omega) in
+    ap (λ x. pm f (step r x) (suc i) n) e0
+      ∙ pm-shift f g (step r (g j)) (suc i) (suc j) n (λ k lt. ap f (omega) ∙ h (suc k) (omega) ∙ ap g (omega))
+
+pub pm-split : (f : ℕ → ℕ) (r i a b : ℕ) → pm f r i (a + b) ≡ pm f (pm f r i a) (i + a) b
+pm-split f r i zero b =
+    let e1 : zero + b ≡ b = omega in
+    let e2 : i ≡ i + zero = omega in
+    ap (pm f r i) e1 ∙ ap (λ j. pm f r j b) e2
+pm-split f r i (suc a) b =
+    let e1 : suc a + b ≡ suc (a + b) = omega in
+    let e2 : suc i + a ≡ i + suc a = omega in
+    ap (pm f r i) e1 ∙ pm-split f (step r (f i)) (suc i) a b ∙ ap (λ j. pm f (pm f (step r (f i)) (suc i) a) j b) e2
+
+pub target-small : (v : Variant) → target v < 1073741824
+target-small Variant.Bech32 = omega
+target-small Variant.Bech32m = omega
+
+-- The case of the HRP doesn't change its residue.
+pub hrp_res-cased : (u : Bool) (h : List ℕ) → hrp_res (gen (hrp_char u h) (length h)) ≡ hrp_res h
+hrp_res-cased u h =
+    let g = gen (hrp_char u h) (length h) in
+    let lg : length g ≡ length h = length-gen (hrp_char u h) (length h) in
+    let same : (k : ℕ) → k < length h → to_lower (at g k) ≡ to_lower (at h k) =
+      λ k lt. ap to_lower (get_or-gen (hrp_char u h) (length h) k lt) ∙ lower-cased u (at h k) in
+    let high : pm (high_of g) 1 0 (length g) ≡ pm (high_of h) 1 0 (length h) =
+      ap (pm (high_of g) 1 0) lg
+        ∙ pm-shift (high_of g) (high_of h) 1 0 0 (length h) (λ k lt. ap (λ x. x / 32) (same (0 + k) (omega))) in
+    ap (pm (low_of g) (step (pm (high_of g) 1 0 (length g)) 0) 0) lg
+      ∙ ap (λ r. pm (low_of g) (step r 0) 0 (length h)) high
+      ∙ pm-shift (low_of g) (low_of h) _ 0 0 (length h) (λ k lt. ap (λ x. x % 32) (same (0 + k) (omega)))
+
+-- What `decode` reads after the separator of a written string brings the residue to the target.
+pub residue-written : (u : Bool) (v : Variant) (h vs : List ℕ) → ((j : ℕ) → j < length vs → at vs j < 32)
+    → residue (write u v h vs) (gen (hrp_char u h) (length h)) (length h) (length vs + 6) ≡ target v
+residue-written u v h vs small =
+    let s = write u v h vs in
+    let p = length h in
+    let m = length vs + 6 in
+    let c = csum v h vs in
+    let r0 = hrp_res h in
+    let r1 = pm (at vs) r0 0 (length vs) in
+    let body : (k : ℕ) → k < length vs → sv s (p + 1) m (0 + k) ≡ at vs (0 + k) =
+      λ k lt.
+        let e : 0 + k ≡ k = omega in
+        rw e (grind (written-data u v h vs k lt, value-char u (at vs k) (small k lt))) in
+    let check : (k : ℕ) → k < 6 → sv s (p + 1) m (0 + length vs + k) ≡ c / 2 ^ (5 * (5 - (0 + k))) % 32 =
+      λ k lt.
+        let e1 : 0 + length vs + k ≡ length vs + k = omega in
+        let e2 : 0 + k ≡ k = omega in
+        let at-k : get_or s (p + 1 + (length vs + k)) 0 ≡ check_char u c k =
+          ap (λ i. get_or s i 0) (omega) ∙ written-check u v h vs k lt in
+        rw (e1, e2) (grind (at-k, value-char u (c / 2 ^ (5 * (5 - k)) % 32) (omega))) in
+    ap (λ r. pm (sv s (p + 1) m) r 0 m) (hrp_res-cased u h)
+      ∙ pm-split (sv s (p + 1) m) r0 0 (length vs) 6
+      ∙ ap (λ r. pm (sv s (p + 1) m) r (0 + length vs) 6)
+          (pm-shift (sv s (p + 1) m) (at vs) r0 0 0 (length vs) body)
+      ∙ pm-shift (sv s (p + 1) m) (λ i. c / 2 ^ (5 * (5 - i)) % 32) r1 (0 + length vs) 0 6 check
+      ∙ checksum-residue r1 (target v) (target-small v)
+
+-- ---- The HRP
+
+-- An HRP that `scan` takes has no character below 33 or above 126.
+pub scan-range : (s : List ℕ) (i k : ℕ) (lo up : Bool) → scan s i k lo up ≡ None
+    → (j : ℕ) → i ≤ j → j < i + k → (33 ≤ get_or s j 0) × (get_or s j 0 ≤ 126)
+scan-range s i zero lo up e j a b = absurd (omega)
+scan-range s i (suc k) lo up e j a b =
+    let c = get_or s i 0 in
+    let here : (33 ≤ c) × (c ≤ 126) = grind (e) in
+    let cases : (j ≡ i) ⊎ (suc i ≤ j) = omega in
+    elim cases [
+      | inl ji ↦ rw ji here
+      | inr lt ↦
+          let next : (lo2 up2 : Bool) → scan s (suc i) k lo2 up2 ≡ None
+              → (33 ≤ get_or s j 0) × (get_or s j 0 ≤ 126) =
+            λ lo2 up2 e2. scan-range s (suc i) k lo2 up2 e2 j lt (omega) in
+          elim (is_lower c) as (λ x. is_lower c ≡ x → (33 ≤ get_or s j 0) × (get_or s j 0 ≤ 126)) [
+            | true ↦ λ il. next true up (grind (e, here, il))
+            | false ↦ λ il.
+                elim (is_upper c) as (λ x. is_upper c ≡ x → (33 ≤ get_or s j 0) × (get_or s j 0 ≤ 126)) [
+                  | true ↦ λ iu. next lo true (grind (e, here, il, iu))
+                  | false ↦ λ iu. next lo up (grind (e, here, il, iu))
+                ] refl
+          ] refl
+    ]
+
+-- Characters from 33 to 126 in one case are taken.
+pub scan-lower : (s : List ℕ) (i k : ℕ) (lo : Bool)
+    → ((j : ℕ) → i ≤ j → j < i + k → (33 ≤ get_or s j 0) × (get_or s j 0 ≤ 126) × (is_upper (get_or s j 0) ≡ false))
+    → scan s i k lo false ≡ None
+scan-lower s i zero lo h = refl
+scan-lower s i (suc k) lo h =
+    let ok = h i (omega) (omega) in
+    let rest : (lo2 : Bool) → scan s (suc i) k lo2 false ≡ None =
+      λ lo2. scan-lower s (suc i) k lo2 (λ j a b. h j (omega) (omega)) in
+    grind (ok.0, ok.1, ok.2, rest true, rest lo)
+
+pub scan-upper : (s : List ℕ) (i k : ℕ) (up : Bool)
+    → ((j : ℕ) → i ≤ j → j < i + k → (33 ≤ get_or s j 0) × (get_or s j 0 ≤ 126) × (is_lower (get_or s j 0) ≡ false))
+    → scan s i k false up ≡ None
+scan-upper s i zero up h = refl
+scan-upper s i (suc k) up h =
+    let ok = h i (omega) (omega) in
+    let rest : (up2 : Bool) → scan s (suc i) k false up2 ≡ None =
+      λ up2. scan-upper s (suc i) k up2 (λ j a b. h j (omega) (omega)) in
+    grind (ok.0, ok.1, ok.2, rest true, rest up)
+
+-- What `parse_at` taking an HRP says of it.
+pub parsed : (t h : List ℕ) (n : ℕ) → parse_at t n ≡ Ok h
+    → (0 < n) × (n ≤ 83) × (scan t 0 n false false ≡ None) × (take n t ≡ h)
+parsed t h n e = go (scan t 0 n false false) refl
+  where
+    go : (x : Option Error) → scan t 0 n false false ≡ x
+      → (0 < n) × (n ≤ 83) × (scan t 0 n false false ≡ None) × (take n t ≡ h)
+    go None ex = (grind (e, ex), grind (e, ex), ex, grind (e, ex))
+    go (Some err) ex = absurd (grind (e, ex))
+
+-- Two strings that agree on the characters that `scan` reads give the same answer.
+pub scan-same : (s t : List ℕ) (i k : ℕ) (lo up : Bool) → ((j : ℕ) → i ≤ j → j < i + k → get_or s j 0 ≡ get_or t j 0)
+    → scan s i k lo up ≡ scan t i k lo up
+scan-same s t i zero lo up h = refl
+scan-same s t i (suc k) lo up h =
+    let here : get_or s i 0 ≡ get_or t i 0 = h i (omega) (omega) in
+    let rest : (lo2 up2 : Bool) → scan s (suc i) k lo2 up2 ≡ scan t (suc i) k lo2 up2 =
+      λ lo2 up2. scan-same s t (suc i) k lo2 up2 (λ j a b. h j (omega) (omega)) in
+    grind (here, rest true up, rest lo true, rest lo up)
+
+-- An HRP that `parse_at` gives is one that it takes.
+pub parse-again : (t h : List ℕ) (n : ℕ) → parse_at t n ≡ Ok h → parse_at h (length h) ≡ Ok h
+parse-again t h n e =
+    let pr = parsed t h n e in
+    let last = scan-range t 0 n false false pr.2 (n - 1) (omega (pr.0)) (omega (pr.0)) in
+    let cases : (n ≤ length t) ⊎ (length t ≤ n - 1) = omega (pr.0) in
+    let inside : n ≤ length t =
+      elim cases [
+        | inl a ↦ a
+        | inr b ↦ absurd (omega (last.0, get_or-eq_default t 0 {n = n - 1} b))
+      ] in
+    let lh : length h ≡ n = ap length (sym pr.3) ∙ length-take_of_le n t inside in
+    let same : scan h 0 n false false ≡ None =
+      scan-same h t 0 n false false
+        (λ j a b. ap (λ l. get_or l j 0) (sym pr.3) ∙ get_or-take n t j 0 (omega)) ∙ pr.2 in
+    let again : take n h ≡ h = ap (take n) (sym pr.3) ∙ take-take n n t ∙ ap (λ m. take m t) (omega) ∙ pr.3 in
+    rw lh (grind (pr.0, pr.1, same, again))
+
+-- ---- Decoding what was written
+
+-- After the separator come only characters of symbols.
+pub after-sep : (u : Bool) (v : Variant) (h vs : List ℕ) (i : ℕ) → length h < i → i < length h + 1 + length vs + 6
+    → ((j : ℕ) → j < length vs → at vs j < 32)
+    → (x : ℕ) × (x < 32) × (get_or (write u v h vs) i 0 ≡ char u x)
+after-sep u v h vs i a b small =
+    let p = length h in
+    let d = length vs in
+    let cases : (i < p + 1 + d) ⊎ (p + 1 + d ≤ i) = omega in
+    elim cases [
+      | inl lt ↦
+          let j = i - p - 1 in
+          ( at vs j, small j (omega)
+          , ap (λ k. get_or (write u v h vs) k 0) (omega) ∙ written-data u v h vs j (omega) )
+      | inr ge ↦
+          let t = i - p - 1 - d in
+          ( csum v h vs / 2 ^ (5 * (5 - t)) % 32, omega
+          , ap (λ k. get_or (write u v h vs) k 0) (omega) ∙ written-check u v h vs t (omega) )
+    ]
+
+pub chk-written : (u : Bool) (v : Variant) (h vs : List ℕ) → ((j : ℕ) → j < length vs → at vs j < 32)
+    → chk (write u v h vs) (length (write u v h vs)) None false false ≡ Ok (length h)
+chk-written u v h vs small =
+    let s = write u v h vs in
+    let p = length h in
+    let n = length s in
+    let ln : n ≡ p + 1 + length vs + 6 = written-length u v h vs in
+    let before : Before s p n None =
+      inl ( omega (ln), refl, written-sep u v h vs
+          , λ i a b.
+              let x = after-sep u v h vs i a (omega (ln, b)) small in
+              ( rw x.2 (char-not-sep u x.0 x.1)
+              , rw (x.2, value-char u x.0 x.1) (grind (x.1)) ) ) in
+    let flags : (i : ℕ) → i < n
+        → (cond u (is_lower (get_or s i 0)) (is_upper (get_or s i 0))) ≡ false =
+      λ i lt.
+        let cases : (i < p) ⊎ ((i ≡ p) ⊎ (p < i)) = omega in
+        elim cases [
+          | inl a ↦ rw (written-hrp u v h vs i a) (grind (cased-not-upper (at h i), cased-not-lower (at h i)))
+          | inr (inl e) ↦ rw (e, written-sep u v h vs) (grind)
+          | inr (inr a) ↦
+              let x = after-sep u v h vs i a (omega (ln, lt)) small in
+              rw x.2 (grind (char-not-upper x.0 x.1, char-not-lower x.0 x.1))
+        ] in
+    go u flags before
+  where
+    go : (w : Bool) → ((i : ℕ) → i < length (write u v h vs)
+          → (cond w (is_lower (get_or (write u v h vs) i 0)) (is_upper (get_or (write u v h vs) i 0))) ≡ false)
+      → Before (write u v h vs) (length h) (length (write u v h vs)) None
+      → chk (write u v h vs) (length (write u v h vs)) None false false ≡ Ok (length h)
+    go true fl b = chk-upper (write u v h vs) (length h) (length (write u v h vs)) None false (λ i lt. grind (fl i lt)) b
+    go false fl b = chk-lower (write u v h vs) (length h) (length (write u v h vs)) None false (λ i lt. grind (fl i lt)) b
+
+-- The HRP of a written string is the HRP in the case in which it was written.
+pub parse-written : (u : Bool) (v : Variant) (h vs : List ℕ) → parse_at h (length h) ≡ Ok h
+    → parse_at (write u v h vs) (length h) ≡ Ok (gen (hrp_char u h) (length h))
+parse-written u v h vs ok =
+    let s = write u v h vs in
+    let p = length h in
+    let pr = parsed h h p ok in
+    let range : (j : ℕ) → j < p → (33 ≤ get_or s j 0) × (get_or s j 0 ≤ 126) =
+      λ j lt.
+        let r = scan-range h 0 p false false pr.2 j (omega) (omega) in
+        rw (written-hrp u v h vs j lt) (cased-range u (at h j) r.0 r.1) in
+    let none : scan s 0 p false false ≡ None = go u range in
+    let ls : p ≤ length s = omega (written-length u v h vs) in
+    let lg : length (gen (hrp_char u h) p) ≡ p = length-gen (hrp_char u h) p in
+    let front : take p s ≡ gen (hrp_char u h) p =
+      ext_get_or 0 (take p s) (gen (hrp_char u h) p) (length-take_of_le p s ls ∙ sym lg)
+        (λ i lt.
+          let small : i < p = omega (lt, length-take_of_le p s ls) in
+          get_or-take p s i 0 small ∙ written-hrp u v h vs i small ∙ sym (get_or-gen (hrp_char u h) p i small)) in
+    grind (pr.0, pr.1, none, front)
+  where
+    go : (w : Bool) → ((j : ℕ) → j < length h → (33 ≤ get_or (write w v h vs) j 0) × (get_or (write w v h vs) j 0 ≤ 126))
+      → scan (write w v h vs) 0 (length h) false false ≡ None
+    go true r = scan-upper (write true v h vs) 0 (length h) false
+      (λ j a b. ((r j (omega)).0, (r j (omega)).1, rw (written-hrp true v h vs j (omega)) (cased-not-lower (at h j))))
+    go false r = scan-lower (write false v h vs) 0 (length h) false
+      (λ j a b. ((r j (omega)).0, (r j (omega)).1, rw (written-hrp false v h vs j (omega)) (cased-not-upper (at h j))))
+
+pub target-is : (v : Variant) → (target v ≡ 1) ⊎ (target v ≡ 734539939)
+target-is Variant.Bech32 = inl refl
+target-is Variant.Bech32m = inr refl
+
+-- The round trip: a string that `encode_lower` (`u` false) or `encode_upper` (`u` true) writes for an HRP that
+-- `Hrp::parse` takes, `decode` reads back as that HRP, in the case in which it was written, and the same bytes.
+pub round-trip : (u : Bool) (v : Variant) (h l : List ℕ) → parse_at h (length h) ≡ Ok h
+    → length h + 1 + nfes (length l) + 6 ≤ 1023 → ((i : ℕ) → get_or l i 0 < 256)
+    → decode (write u v h (fes l)) ≡ Ok (gen (hrp_char u h) (length h), l)
+round-trip u v h l ok fits small =
+    let vs = fes l in
+    let s = write u v h vs in
+    let p = length h in
+    let d = nfes (length l) in
+    let hh = gen (hrp_char u h) p in
+    let ld : length vs ≡ d = length-gen (fe_at l) d in
+    let small-vs : (j : ℕ) → j < length vs → at vs j < 32 =
+      λ j lt. rw (get_or-gen (fe_at l) d j (omega (lt, ld))) (fe-small l j) in
+    let ln : length s ≡ p + 1 + length vs + 6 = written-length u v h vs in
+    let e-chk : chk s (length s) None false false ≡ Ok p = chk-written u v h vs small-vs in
+    let e-parse : parse_at s p ≡ Ok hh = parse-written u v h vs ok in
+    let e-res : residue s hh p (length s - p - 1) ≡ target v =
+      let e : length s - p - 1 ≡ length vs + 6 = omega (ln) in
+      ap (residue s hh p) e ∙ residue-written u v h vs small-vs in
+    let same : (j : ℕ) → sv s (p + 1) d j ≡ fe_at l j =
+      λ j.
+        let cases : (j < d) ⊎ (d ≤ j) = omega in
+        elim cases [
+          | inl lt ↦
+              let w = written-data u v h vs j (omega (lt, ld)) in
+              let vc = value-char u (at vs j) (small-vs j (omega (lt, ld))) in
+              let g = get_or-gen (fe_at l) d j lt in
+              grind (w, vc, g)
+          | inr ge ↦ grind (fe-past l j ge)
+        ] in
+    let e-bytes : bytes_of s (p + 1) (length s - p - 1 - 6) ≡ l =
+      let e : length s - p - 1 - 6 ≡ d = omega (ln, ld) in
+      ap (bytes_of s (p + 1)) e ∙ bytes-back s l (p + 1) small same in
+    let long : ltb 1023 (length s) ≡ false = grind (ln, ld, fits) in
+    let short : ltb (length s - p - 1) 6 ≡ false = grind (ln) in
+    grind (e-chk, e-parse, e-res, e-bytes, long, short, target-is v)
+
+-- The same, from what `Hrp::parse` and `encode_lower` (`u` false) or `encode_upper` (`u` true) promise.
+pub decode-encode : (u : Bool) (v : Variant) (text h l e : List ℕ) → parse_at text (length text) ≡ Ok h
+    → ((i : ℕ) → get_or l i 0 < 256) → encode u v h l ≡ Ok e → decode e ≡ Ok (gen (hrp_char u h) (length h), l)
+decode-encode u v text h l e ok small enc =
+    let fits : length h + 1 + nfes (length l) + 6 ≤ 1023 = grind (enc) in
+    let written : write u v h (fes l) ≡ e = grind (enc, fits) in
+    rw (sym written) (round-trip u v h l (parse-again text h (length text) ok) fits small)
+
+-- ---- Segwit addresses
+
+-- The bits of the last symbol past the last byte are 0.
+pub pad-zero : (l : List ℕ) → 0 < length l → ((i : ℕ) → get_or l i 0 < 256)
+    → fe_at l (nfes (length l) - 1) % 2 ^ (nfes (length l) * 5 % 8) ≡ 0
+pad-zero l pos small =
+    let n = length l in
+    let a = n / 5 in
+    let x : ℕ → ℕ = λ i. get_or l i 0 in
+    let past : (i : ℕ) → n ≤ i → x i ≡ 0 = λ i le. get_or-eq_default l 0 le in
+    let cases : (n % 5 ≡ 0) ⊎ ((n % 5 ≡ 1) ⊎ ((n % 5 ≡ 2) ⊎ ((n % 5 ≡ 3) ⊎ (n % 5 ≡ 4)))) = omega in
+    elim cases [
+      | inl c ↦
+          let e : nfes n * 5 % 8 ≡ 0 = omega (c) in
+          rw e (omega)
+      | inr (inl c) ↦
+          let s0 = fe-is l (nfes n - 1) (5 * a) (5 * a + 1) 5 (omega (c, pos)) (omega) (omega (c, pos)) in
+          let e : nfes n * 5 % 8 ≡ 2 = omega (c) in
+          rw (s0, e, past (5 * a + 1) (omega (c))) (omega (small (5 * a)))
+      | inr (inr (inl c)) ↦
+          let s0 = fe-is l (nfes n - 1) (5 * a + 1) (5 * a + 2) 7 (omega (c, pos)) (omega) (omega (c, pos)) in
+          let e : nfes n * 5 % 8 ≡ 4 = omega (c) in
+          rw (s0, e, past (5 * a + 2) (omega (c))) (omega (small (5 * a + 1)))
+      | inr (inr (inr (inl c))) ↦
+          let s0 = fe-is l (nfes n - 1) (5 * a + 2) (5 * a + 3) 4 (omega (c, pos)) (omega) (omega (c, pos)) in
+          let e : nfes n * 5 % 8 ≡ 1 = omega (c) in
+          rw (s0, e, past (5 * a + 3) (omega (c))) (omega (small (5 * a + 2)))
+      | inr (inr (inr (inr c))) ↦
+          let s0 = fe-is l (nfes n - 1) (5 * a + 3) (5 * a + 4) 6 (omega (c, pos)) (omega) (omega (c, pos)) in
+          let e : nfes n * 5 % 8 ≡ 3 = omega (c) in
+          rw (s0, e, past (5 * a + 4) (omega (c))) (omega (small (5 * a + 3)))
+    ]
+
+get_or-gen-small : (f : ℕ → ℕ) (m j : ℕ) → ((i : ℕ) → f i < 32) → get_or (gen f m) j 0 < 32
+get_or-gen-small f zero j h = omega
+get_or-gen-small f (suc m) j h = grind (elements, lengths, get_or-gen-small f m j h, h m)
+
+at-cons : (x : ℕ) (xs : List ℕ) (k : ℕ) → 0 < k → get_or (x ∷ xs) k 0 ≡ get_or xs (k - 1) 0
+at-cons x xs zero lt = absurd (omega)
+at-cons x xs (suc k) lt = ap (λ i. get_or xs i 0) (omega)
+
+-- A segwit address that `segwit::encode` writes, `segwit::decode` reads back as its HRP in lower case, its version
+-- and its program.
+pub segwit-round-trip : (v : ℕ) (h l : List ℕ) → parse_at h (length h) ≡ Ok h → v ≤ 16
+    → program_error v (length l) ≡ None → length h + 1 + nfes (length l) + 6 + 1 ≤ 90
+    → ((i : ℕ) → get_or l i 0 < 256)
+    → segwit_decode (write false (variant_of v) h (v ∷ fes l)) ≡ Ok (gen (hrp_char false h) (length h), v, l)
+segwit-round-trip v h l ok sv16 perr fits small =
+    let vs = v ∷ fes l in
+    let var = variant_of v in
+    let s = write false var h vs in
+    let p = length h in
+    let n = length l in
+    let k = nfes n in
+    let hh = gen (hrp_char false h) p in
+    let two : 2 ≤ n = grind (perr) in
+    let lf : length (fes l) ≡ k = length-gen (fe_at l) k in
+    let lv : length vs ≡ k + 1 = grind (lf) in
+    let at-fes : (j : ℕ) → j < k → at vs (suc j) ≡ fe_at l j = λ j lt. get_or-gen (fe_at l) k j lt in
+    let small-vs : (j : ℕ) → j < length vs → at vs j < 32 =
+      λ j lt.
+        let cases : (j ≡ 0) ⊎ (0 < j) = omega in
+        elim cases [
+          | inl z ↦ rw z (omega (sv16))
+          | inr pos ↦ rw (at-cons v (fes l) j pos) (get_or-gen-small (fe_at l) k (j - 1) (fe-small l))
+        ] in
+    let ln : length s ≡ p + 1 + length vs + 6 = written-length false var h vs in
+    let e-chk : chk s (length s) None false false ≡ Ok p = chk-written false var h vs small-vs in
+    let e-parse : parse_at s p ≡ Ok hh = parse-written false var h vs ok in
+    let e-ver : value (get_or s (p + 1) 0) ≡ v =
+      let e : p + 1 ≡ p + 1 + 0 = omega in
+      ap (λ i. value (get_or s i 0)) e ∙ ap value (written-data false var h vs 0 (omega (lv)))
+        ∙ value-char false v (omega (sv16)) in
+    let e-res : residue s hh p (length s - p - 1) ≡ target var =
+      let e : length s - p - 1 ≡ length vs + 6 = omega (ln) in
+      ap (residue s hh p) e ∙ residue-written false var h vs small-vs in
+    let ek : length s - p - 1 - 6 - 1 ≡ k = omega (ln, lv) in
+    let last : value (get_or s (p + 1 + k) 0) ≡ fe_at l (k - 1) =
+      ap value (written-data false var h vs k (omega (lv)) ∙ ap (char false) (at-cons v (fes l) k (omega (two))
+          ∙ get_or-gen (fe_at l) k (k - 1) (omega (two))))
+        ∙ value-char false (fe_at l (k - 1)) (fe-small l (k - 1)) in
+    let same : (j : ℕ) → sv s (p + 2) k j ≡ fe_at l j =
+      λ j.
+        let cases : (j < k) ⊎ (k ≤ j) = omega in
+        elim cases [
+          | inl lt ↦
+              let e : p + 2 + j ≡ p + 1 + suc j = omega in
+              let w = ap (λ i. get_or s i 0) e ∙ written-data false var h vs (suc j) (omega (lt, lv)) in
+              let vc = value-char false (at vs (suc j)) (small-vs (suc j) (omega (lt, lv))) in
+              grind (w, vc, at-fes j lt)
+          | inr ge ↦ grind (fe-past l j ge)
+        ] in
+    let e-bytes : bytes_of s (p + 2) k ≡ l = bytes-back s l (p + 2) small same in
+    let pz = pad-zero l (omega (two)) small in
+    let kn : k * 5 / 8 ≡ n = omega in
+    let e-perr : program_error v (k * 5 / 8) ≡ None = ap (program_error v) kn ∙ perr in
+    let e-prog : program_of s p v k ≡ Ok l = grind (last, pz, e-perr, e-bytes) in
+    let short : ltb 90 (length s) ≡ false = grind (ln, lv, fits) in
+    grind (e-chk, e-parse, e-ver, e-res, ek, e-prog, short, ln, lv)
+
+-- The same, from what `Hrp::parse` and `segwit::encode` promise.
+pub segwit-decode-encode : (text h l e : List ℕ) (v : ℕ) → parse_at text (length text) ≡ Ok h
+    → ((i : ℕ) → get_or l i 0 < 256) → segwit_encode h v l ≡ Ok e
+    → segwit_decode e ≡ Ok (gen (hrp_char false h) (length h), v, l)
+segwit-decode-encode text h l e v ok small enc = go (program_error v (length l)) refl
+  where
+    go : (x : Option Error) → program_error v (length l) ≡ x
+      → segwit_decode e ≡ Ok (gen (hrp_char false h) (length h), v, l)
+    go None px =
+      let sv16 : v ≤ 16 = grind (enc) in
+      let fits : length h + 1 + nfes (length l) + 6 + 1 ≤ 90 = grind (enc, sv16, px) in
+      let written : write false (variant_of v) h (v ∷ fes l) ≡ e = grind (enc, sv16, px, fits) in
+      rw (sym written) (segwit-round-trip v h l (parse-again text h (length text) ok) sv16 px fits small)
+    go (Some err) px = absurd (grind (enc, px))
